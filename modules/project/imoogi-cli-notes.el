@@ -1,0 +1,174 @@
+;;; imoogi-cli-notes.el --- Org commands for the imoogi CLI -*- lexical-binding: t; -*-
+
+(require 'imoogi-project-notes)
+(require 'imoogi-emacsctl)
+
+(defun imoogi-cli--options (args allowed)
+  "Read CLI option ARGS, permitting only names in ALLOWED."
+  (let (options)
+    (while args
+      (let ((name (pop args)))
+        (unless (member name allowed) (user-error "알 수 없는 옵션: %s" name))
+        (when (assoc name options) (user-error "중복 옵션: %s" name))
+        (push (cons name
+                    (if (equal name "--json") t
+                      (let ((value (pop args)))
+                        (unless (and value (not (string-prefix-p "--" value))
+                                     (imoogi-emacsctl--task-line-p value))
+                          (user-error "%s 옵션에 한 줄 값을 입력하세요" name))
+                        value)))
+              options)))
+    (when-let* ((agent (cdr (assoc "--agent" options))))
+      (unless (member agent '("codex" "claude-code" "hermes" "antigravity"))
+        (user-error "지원하지 않는 provider: %s" agent)))
+    options))
+
+(defun imoogi-cli--add-task (entry title agent)
+  "Append TITLE to ENTRY's task file and return its ID."
+  (unless (and title (imoogi-emacsctl--task-line-p title))
+    (user-error "작업 제목은 한 줄로 입력하세요"))
+  (imoogi-project-notes--ensure-entry-mutable entry "작업 추가")
+  (let ((file (alist-get 'tasks-file entry))
+        (id (org-id-new)))
+    (when (stringp (file-locked-p file)) (user-error "작업 파일이 잠겨 있습니다: %s" file))
+    (imoogi-project-notes--endpoint-preimage 'task (current-buffer) "작업 추가")
+    (unless (car org-not-done-keywords) (user-error "미완료 TODO 상태가 없습니다"))
+    (atomic-change-group
+      (goto-char (point-max))
+      (unless (bolp) (insert "\n"))
+      (insert "* " (car org-not-done-keywords) " " title "\n")
+      (forward-line -1)
+      (org-entry-put nil "ID" id)
+      (when (eq 'central (imoogi-project-notes--entry-todo-storage entry))
+        (org-entry-put nil "CATEGORY" (imoogi-project-notes--entry-name entry))
+        (org-entry-put nil "IMOOGI_PROJECT_ID" (imoogi-project-notes--entry-derived-note-id entry)))
+      (when agent (org-entry-put nil "IMOOGI_AGENT" agent))
+      (imoogi-emacsctl--task-save))
+    (ignore-errors (org-id-add-location id file))
+    id))
+
+(defun imoogi-cli--select-tasks (entry options)
+  "Return selected (POSITION . ROW) pairs for ENTRY in file order."
+  (let* ((central (eq 'central (imoogi-project-notes--entry-todo-storage entry)))
+         (candidates (when central (imoogi-project-notes--entries-for-tasks-file buffer-file-name)))
+         (note-id (imoogi-project-notes--entry-derived-note-id entry))
+         (state-filter (cdr (assoc "--state" options)))
+         (id-filter (cdr (assoc "--id" options)))
+         (agent-filter (cdr (assoc "--agent" options)))
+         rows)
+    (org-map-entries
+     (lambda ()
+       (let ((state (org-get-todo-state))
+             (id (org-entry-get nil "ID"))
+             (agent (org-entry-get nil "IMOOGI_AGENT"))
+             (owner (org-entry-get nil "IMOOGI_PROJECT_ID")))
+         (when (and state
+                    (or (not state-filter) (equal state-filter state))
+                    (or (not id-filter) (equal id-filter id))
+                    (or (not agent-filter) (equal agent-filter agent))
+                    (or (not central)
+                        (if owner (and (equal owner note-id)
+                                       (imoogi-project-notes--entry-from-project-id
+                                        owner candidates "조회"))
+                          (let ((legacy (imoogi-project-notes--entry-from-category
+                                         (org-get-category) candidates)))
+                            (and legacy (imoogi-project-notes--entry-equal-p entry legacy))))))
+           (push (cons (point)
+                       `((id . ,id) (state . ,state) (title . ,(org-get-heading t t t t))
+                         (agent . ,agent)))
+                 rows)))))
+    (nreverse rows)))
+
+(defun imoogi-cli--artifact (entry id options)
+  "Attach an acceptance-test artifact to ENTRY's task ID."
+  (let ((matches (imoogi-cli--select-tasks entry (list (cons "--id" id)))))
+    (unless (length= matches 1) (user-error "프로젝트에서 고유한 작업 ID를 찾지 못했습니다: %s" id))
+    (goto-char (caar matches))
+    (let* ((title (or (cdr (assoc "--title" options))
+                      (concat (org-get-heading t t t t) " 인수 테스트")))
+           (scenario (cdr (assoc "--scenario" options)))
+           (sections (concat "** 인수 테스트 시나리오\n"
+                             (when scenario (concat "- " scenario "\n"))
+                             "\n*** 사전 조건\n\n*** 실행 절차\n\n*** 기대 결과\n"))
+           (imoogi-project-notes--artifact-types
+            (cons (list 'acceptance-test "인수 테스트" "acceptance-test" sections)
+                  imoogi-project-notes--artifact-types)))
+      (buffer-file-name
+       (imoogi-project-notes-create-artifact
+        'acceptance-test title entry (cdr (assoc "--agent" options)))))))
+
+(defun imoogi-cli--format-tasks (entry options)
+  (let ((rows (mapcar #'cdr (imoogi-cli--select-tasks entry options))))
+    (if (assoc "--json" options)
+        (json-encode (vconcat rows))
+      (mapconcat (lambda (row)
+                   (mapconcat (lambda (key) (or (alist-get key row) ""))
+                              '(id state title agent) "\t"))
+                 rows "\n"))))
+
+(defun imoogi-cli--workspace-entry (root project)
+  "Find ROOT's notes, preferring its canonical project identity.
+For an ordinary directory use the closest registered parent.  A nested
+project reported by project.el retains its independent identity."
+  (let* ((entries (imoogi-project-notes--all-entries))
+         (by-key (imoogi-project-notes--find-entry-by-key
+                  (imoogi-project-notes--identity-key root) entries))
+         (length-so-far 0)
+         best)
+    (or by-key
+        (progn
+          (dolist (entry entries)
+            (when-let* ((dir (or (alist-get 'effective-source-root entry)
+                                 (alist-get 'source-root entry)))
+                        ((not (file-remote-p dir)))
+                        (source (file-name-as-directory (file-truename dir)))
+                        ((or (equal source root)
+                             (and (not project) (string-prefix-p source root))))
+                        ((> (length source) length-so-far)))
+              (setq best entry length-so-far (length source))))
+          best))))
+
+(defun imoogi-cli-dispatch (cwd args)
+  "Run an imoogi note command with string ARGS in the caller's CWD."
+  (unless (and (stringp cwd) (file-name-absolute-p cwd)
+               (not (file-remote-p cwd)) (file-directory-p cwd))
+    (user-error "로컬 개발 폴더를 찾지 못했습니다: %s" cwd))
+  (with-temp-buffer
+    (setq default-directory (file-name-as-directory (file-truename cwd)))
+    (let* ((imoogi-project-notes-directory (imoogi-project-notes-root))
+           (project (project-current nil default-directory))
+           (root (if project (project-root project) default-directory))
+           (entry (imoogi-cli--workspace-entry root project)))
+      (save-window-excursion
+        (if (and (equal (car args) "project") (equal (cadr args) "init"))
+            (let* ((options (imoogi-cli--options (cddr args) '("--number")))
+                   (requested (cdr (assoc "--number" options))))
+              (if entry
+                  (progn
+                    (when (and requested (not (equal requested (alist-get 'number-id entry))))
+                      (user-error "이미 다른 번호로 연결된 프로젝트입니다"))
+                    (alist-get 'notes-dir entry))
+                (imoogi-project-notes-setup
+                 root nil (or requested (imoogi-project-notes--next-number-id
+                                          'monthly (format-time-string "%y%m"))))))
+          (unless entry (user-error "프로젝트에 연결된 노트가 없습니다. imoogi project init을 실행하세요"))
+          (let ((file (alist-get 'tasks-file entry)))
+            (unless (file-regular-p file) (user-error "작업 파일을 찾지 못했습니다: %s" file))
+            (with-current-buffer (find-file-noselect file)
+              (save-excursion
+                (save-restriction
+                  (widen)
+                  (pcase args
+                    (`("add" "task" ,title . ,rest)
+                     (imoogi-cli--add-task
+                      entry title (cdr (assoc "--agent" (imoogi-cli--options rest '("--agent"))))))
+                    (`("add" "task-id" ,id "acceptance-test" . ,rest)
+                     (imoogi-cli--artifact entry id (imoogi-cli--options
+                                                     rest '("--title" "--scenario" "--agent"))))
+                    (`("query" "tasks" . ,rest)
+                     (imoogi-cli--format-tasks entry (imoogi-cli--options
+                                                      rest '("--state" "--id" "--agent" "--json"))))
+                    (_ (user-error "지원하지 않는 노트 명령: %s" args))))))))))))
+
+(provide 'imoogi-cli-notes)
+;;; imoogi-cli-notes.el ends here

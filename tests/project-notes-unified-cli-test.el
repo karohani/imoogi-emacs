@@ -1,0 +1,61 @@
+;;; project-notes-unified-cli-test.el --- Unified CLI Org commands -*- lexical-binding: t; -*-
+
+(require 'ert)
+(load (expand-file-name "modules/project/imoogi-cli-notes.el" imoogi-emacs-dir) nil t)
+
+(ert-deftest imoogi-cli-notes-project-task-query-and-artifact ()
+  (imoogi-project-notes-test--isolated
+    (let* ((notes (imoogi-cli-dispatch root '("project" "init" "--number" "26.01")))
+           (tasks (expand-file-name "tasks.org" notes))
+           (id (imoogi-cli-dispatch root '("add" "task" "로그인 확인" "--agent" "codex")))
+           (human (imoogi-cli-dispatch root '("add" "task" "사람이 쓴 작업")))
+           (rows (json-parse-string (imoogi-cli-dispatch
+                                     root '("query" "tasks" "--agent" "codex" "--json"))
+                                    :object-type 'alist :array-type 'list))
+           (artifact (imoogi-cli-dispatch
+                      root (list "add" "task-id" id "acceptance-test" "--agent" "codex"
+                                 "--scenario" "로그인 후 계정 이름이 보인다")))
+           (body (imoogi-project-notes-test--read artifact)))
+      (should (equal notes (imoogi-cli-dispatch root '("project" "init"))))
+      (should (equal (length rows) 1))
+      (should (equal (alist-get 'id (car rows)) id))
+      (should (equal (alist-get 'title (car rows)) "로그인 확인"))
+      (should (string-match-p "IMOOGI_AGENT: +codex" body))
+      (should (string-match-p (regexp-quote (concat "[[id:" id "]")) body))
+      (should (string-match-p "로그인 후 계정 이름이 보인다" body))
+      (should (string-match-p "산출물:" (imoogi-project-notes-test--read tasks)))
+      (should (string-match-p human (imoogi-cli-dispatch root (list "query" "tasks" "--id" human))))
+      (should (equal "[]" (imoogi-cli-dispatch root '("query" "tasks" "--state" "DONE" "--json"))))
+      (should-error (imoogi-cli-dispatch root '("add" "task" "좋은 제목\n* 악성 제목")))
+      (should-error (imoogi-cli-dispatch root '("query" "tasks" "--unknown"))))))
+
+(ert-deftest imoogi-cli-notes-central-project-isolation ()
+  (imoogi-project-notes-test--isolated
+    (let* ((other (expand-file-name "second" sandbox))
+           (agenda (expand-file-name "agenda.org" personal))
+           (imoogi-project-notes-todo-storage 'central))
+      (make-directory other)
+      (make-directory personal t)
+      (with-temp-file agenda (insert "#+TITLE: Agenda\n"))
+      (cl-letf (((symbol-function 'imoogi-project-notes--safe-ensure-central-agenda)
+                 (lambda () agenda)))
+        (imoogi-cli-dispatch root '("project" "init"))
+        (imoogi-cli-dispatch other '("project" "init"))
+        (let ((id (imoogi-cli-dispatch root '("add" "task" "첫 번째 프로젝트"))))
+          (should (equal "[]" (imoogi-cli-dispatch other '("query" "tasks" "--json"))))
+          (should-error (imoogi-cli-dispatch other (list "add" "task-id" id "acceptance-test")))
+          (should (string-match-p id (imoogi-cli-dispatch root '("query" "tasks"))))
+          (with-current-buffer (find-file-noselect agenda)
+            (goto-char (point-max))
+            (insert "* 저장 전\n")
+            (should-error (imoogi-cli-dispatch root '("add" "task" "추가 시도")))
+            (should-not (string-match-p "저장 전" (imoogi-project-notes-test--read agenda)))))))))
+
+(ert-deftest imoogi-cli-notes-resolve-workspace-subdirectory ()
+  (imoogi-project-notes-test--isolated
+    (let ((nested (expand-file-name "src/ui/" root)))
+      (make-directory nested t)
+      (let ((notes (imoogi-cli-dispatch root '("project" "init" "--number" "26.01"))))
+        (should (equal notes (imoogi-cli-dispatch nested '("project" "init"))))
+        (let ((id (imoogi-cli-dispatch nested '("add" "task" "하위 폴더에서 추가"))))
+          (should (string-match-p id (imoogi-cli-dispatch root '("query" "tasks")))))))))

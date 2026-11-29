@@ -1837,11 +1837,9 @@ This startup path intentionally avoids writing string-backed agenda storage."
             (name . ,(or name
                          (file-name-nondirectory
                           (directory-file-name source-root))))
-            (note-id . nil)
-            (number-id . nil)
-            (number-level . nil)
-            (source-root-kind . nil)
-            (workspace-role . nil)
+            ;; Derived fields are updated in place. Allocate fresh cells for
+            ;; each entry so projects created in one session keep distinct IDs.
+            ,@(mapcar #'list '(note-id number-id number-level source-root-kind workspace-role))
             ,@(when study-id `((study-id . ,study-id)))
             (source-root . ,(imoogi-project-notes--directory-file-name source-root))
             (notes-dir . ,(imoogi-project-notes--directory-file-name notes-dir))
@@ -6459,10 +6457,11 @@ Signal a user error naming CONTEXT when PROJECT-ID is ambiguous."
                          (alist-get 'operation operation))))))))
 
 ;;;###autoload
-(defun imoogi-project-notes-create-artifact (kind title &optional entry)
+(defun imoogi-project-notes-create-artifact (kind title &optional entry agent)
   "Create a KIND artifact named TITLE and link it to the current TODO.
 The command assigns stable Org IDs to both sides, saves the task link, and
-opens the new file below the project's artifacts directory."
+opens the new file below the project's artifacts directory.  Optional AGENT
+names the provider that authored the artifact."
   (interactive
    (progn
      (unless (derived-mode-p 'org-mode)
@@ -6476,6 +6475,8 @@ opens the new file below the project's artifacts directory."
   (unless (derived-mode-p 'org-mode)
     (user-error "Org TODO heading에서 실행하세요"))
   (org-back-to-heading t)
+  (when (and agent (not (string-match-p "\\`[a-z0-9-]+\\'" agent)))
+    (user-error "잘못된 에이전트 이름: %s" agent))
   (let ((entry (imoogi-project-notes--task-entry entry)))
       (imoogi-project-notes--ensure-entry-mutable entry "산출물 생성")
       (let* ((spec (imoogi-project-notes--artifact-spec kind entry))
@@ -6499,6 +6500,7 @@ opens the new file below the project's artifacts directory."
                "artifact"
                `(("ARTIFACT_TITLE" . ,title)
                  ("ARTIFACT_TYPE" . ,(nth 1 spec))
+                 ("AUTHOR_PROPERTY" . ,(if agent (format ":IMOOGI_AGENT: %s\n" agent) ""))
                  ("ARTIFACT_ID" . ,artifact-id)
                  ("TASK_ID" . ,task-id)
                  ("TASK_TITLE" . ,task-title)
