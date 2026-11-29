@@ -358,6 +358,28 @@ func run(args []string, out io.Writer) error {
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
+			if o.provider == "hermes" {
+				// Hermes records by profile and skill name, not project or installed content hash.
+				usagePath, err := skillPath("hermes", "global", ".usage.json")
+				if err != nil {
+					return err
+				}
+				raw, err := os.ReadFile(usagePath)
+				if err == nil {
+					var records map[string]struct {
+						Count *int       `json:"use_count"`
+						Last  *time.Time `json:"last_used_at"`
+					}
+					if err = json.Unmarshal(raw, &records); err != nil {
+						return fmt.Errorf("read Hermes usage: %w", err)
+					}
+					if record, ok := records[o.name]; ok {
+						result["hermes_profile_usage"] = record
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
 			if o.provider == "claude-code" {
 				result["provider_usage_command"] = "/skill-doctor"
 			}
@@ -389,6 +411,15 @@ func install(dest string, files map[string]asset, r receipt) error {
 		if err = os.WriteFile(path, a.Data, mode); err != nil {
 			return err
 		}
+	}
+	// Verify the actual filesystem representation before publication (case aliases,
+	// Unicode normalization, permissions and per-platform filename rules).
+	written, err := readTree(stage, true)
+	if err != nil {
+		return err
+	}
+	if digest(written) != r.Hash {
+		return errors.New("installed representation differs from the skill bundle")
 	}
 	if err = writeJSON(filepath.Join(stage, receiptFile), r); err != nil {
 		return err

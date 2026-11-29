@@ -120,3 +120,22 @@ func TestSymlinkDestination(t *testing.T) {
 		t.Fatal(fmt.Sprint(entries, err))
 	}
 }
+
+func TestHermesUsage(t *testing.T) {
+	isolate(t)
+	args := []string{"--provider", "hermes", "--scope", "global"}
+	if err := Run(append([]string{"install"}, args...)); err != nil {
+		t.Fatal(err)
+	}
+	path, err := skillPath("hermes", "global", ".usage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(`{"imoogi-project-notes":{"use_count":3,"last_used_at":"2026-11-26T04:05:00Z"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(append([]string{"status"}, args...), &out); err != nil || !strings.Contains(out.String(), "2026-11-26T04:05:00Z") {
+		t.Fatal(err, out.String())
+	}
+}
