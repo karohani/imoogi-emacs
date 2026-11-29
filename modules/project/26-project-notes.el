@@ -3825,7 +3825,7 @@ no enabled mounted root is currently attached."
     (nreverse occurrences)))
 
 (defun imoogi-project-notes--retarget-buffer-file (target)
-  "Retarget the current buffer after its entire directory was moved to TARGET's parent."
+  "Retarget the current buffer to TARGET after its directory moved."
   (setq default-directory (file-name-directory target)
         buffer-file-name target
         buffer-file-truename (abbreviate-file-name (file-truename target))

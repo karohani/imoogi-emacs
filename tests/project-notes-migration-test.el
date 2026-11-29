@@ -146,13 +146,17 @@
 (ert-deftest imoogi-migration-holds-its-journal-lock-with-editor-locks-off ()
   (imoogi-migration-test--home
     (let ((create-lockfiles nil)
-          (locked nil))
+          (locked nil)
+          (reentrant nil))
       (cl-letf (((symbol-function 'imoogi-project-notes--migrate-mappings)
                  (lambda (&rest _)
                    (setq locked (file-locked-p
-                                 (locate-user-emacs-file ".cache/project-notes-migration-v1.json"))))))
+                                 (locate-user-emacs-file ".cache/project-notes-migration-v1.json")))
+                   (should-error (imoogi-project-notes-migrate t) :type 'user-error)
+                   (setq reentrant t))))
         (imoogi-project-notes-migrate t))
-      (should (eq locked t)))))
+      (should (eq locked t))
+      (should reentrant))))
 
 (ert-deftest imoogi-migration-done-repairs-archived-registry-file-paths ()
   (imoogi-migration-test--home

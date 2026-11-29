@@ -141,7 +141,8 @@ install-imoogi: build-imoogi ## ~/.local/bin/imoogi-emacs로 연결한다
 	@mkdir -p "$(HOME)/.local/bin"
 	@dest="$(HOME)/.local/bin/imoogi-emacs"; target="$(CURDIR)/bin/imoogi"; \
 	if [ -L "$$dest" ] && [ "$$(readlink "$$dest")" = "$$target" ]; then exit 0; fi; \
-	ln -s "$$target" "$$dest"
+	if [ -e "$$dest" ] && [ ! -L "$$dest" ]; then echo "install-imoogi: refusing to overwrite non-symlink $$dest" >&2; exit 1; fi; \
+	ln -sfn "$$target" "$$dest"
 
 build-notes: ## 프로젝트 노트 검증 이동 CLI를 bin/에 빌드한다
 	@mkdir -p bin

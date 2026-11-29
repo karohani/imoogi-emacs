@@ -25,6 +25,12 @@ var providers = map[string]provider{
 	"antigravity": {".gemini/config/skills", ".agent/skills", nil},
 }
 
+// ValidProvider reports whether name is a supported skill provider identifier.
+func ValidProvider(name string) bool {
+	_, ok := providers[name]
+	return ok
+}
+
 func adapt(b bundle, p string, allowHooks bool) (map[string]asset, error) {
 	meta, body, err := frontmatter(b.Files["SKILL.md"].Data)
 	if err != nil {

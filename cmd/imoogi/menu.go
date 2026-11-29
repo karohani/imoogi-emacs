@@ -14,8 +14,6 @@ import (
 	"github.com/karohani/imoogi-emacs/internal/skillmgr"
 )
 
-const projectSkill = "imoogi-project-notes"
-
 var providers = []huh.Option[string]{
 	huh.NewOption("Codex", "codex"),
 	huh.NewOption("Claude Code", "claude-code"),
@@ -56,7 +54,7 @@ func runMenu() error {
 		choices := append([]huh.Option[string](nil), providers...)
 		for i, p := range choices {
 			var list strings.Builder
-			err := skillmgr.RunTo([]string{"list", projectSkill, "--scope", "global", "--provider", p.Value}, &list)
+			err := skillmgr.RunTo([]string{"list", skillmgr.DefaultSkill, "--scope", "global", "--provider", p.Value}, &list)
 			if err != nil {
 				choices[i].Key += " (설치 상태 확인 필요)"
 			} else if list.Len() > 0 {
@@ -69,7 +67,7 @@ func runMenu() error {
 			Options(choices...).Value(&selected)); err != nil {
 			return err
 		}
-		return initWithSkills(selected, printNotes)
+		return initWithSkills([]string{"project", "init"}, selected, printNotes)
 	case "add", "subtask":
 		command := []string{"add", "task"}
 		label := "작업 제목"
@@ -116,10 +114,10 @@ func chooseParent() (string, error) {
 		return "", err
 	}
 	var tasks []struct {
-		Selector string
-		Title    string
-		State    string
-		Level    int
+		Selector string `json:"selector"`
+		Title    string `json:"title"`
+		State    string `json:"state"`
+		Level    int    `json:"level"`
 	}
 	if err := json.Unmarshal([]byte(raw), &tasks); err != nil {
 		return "", err
@@ -149,11 +147,11 @@ func printNotes(args ...string) error {
 	return nil
 }
 
-func initWithSkills(selected []string, runNotes func(...string) error) error {
-	if err := runNotes("project", "init"); err != nil {
+func initWithSkills(initArgs, selected []string, runNotes func(...string) error) error {
+	if err := runNotes(initArgs...); err != nil {
 		return err
 	}
-	if err := applySkills("install", projectSkill, "project", selected, nil, os.Stdout); err != nil {
+	if err := applySkills("install", skillmgr.DefaultSkill, "project", selected, nil, os.Stdout); err != nil {
 		return fmt.Errorf("프로젝트 노트를 연결했습니다. 스킬 설치 실패: %w", err)
 	}
 	return nil

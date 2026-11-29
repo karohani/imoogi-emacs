@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"charm.land/huh/v2"
 	"github.com/charmbracelet/x/term"
 	"github.com/karohani/imoogi-emacs/internal/skillmgr"
 )
@@ -24,13 +23,15 @@ const usage = `Usage: %s [COMMAND]
   migrate [--apply]     이전 절차 보기: migrate --help
   skill list [NAME] [--provider PROVIDER] [--scope SCOPE]
   skill import SOURCE [--subdir PATH]
-  skill install|remove|status|used NAME --provider PROVIDER --scope SCOPE
+  skill install [NAME] --provider PROVIDER [--scope SCOPE] [--allow-hooks]
+  skill status|used [NAME] --provider PROVIDER [--scope SCOPE]
+  skill remove NAME --provider PROVIDER [--scope SCOPE]
 
 Note commands use the calling workspace and start Emacs if needed.
 Migration previews changes unless --apply is given.
-Providers: claude-code, codex, hermes, antigravity.
+Providers: codex, claude-code, hermes, antigravity.
 Repeat --provider for project init and skill install, status, or remove.
-Scopes: global, project, project-local.
+Scopes: project (default), project-local, global.
 `
 
 const doctorHelp = `이 PC의 데이터를 설치한 CLI가 지원하는 버전까지 한 단계씩 갱신합니다.
@@ -71,6 +72,9 @@ func main() {
 		case "migrate":
 			fmt.Printf(migrationHelp, name)
 			return
+		case "skill":
+			_ = skillmgr.Run([]string{"help"})
+			return
 		}
 	}
 	if len(args) == 0 {
@@ -103,11 +107,11 @@ func dispatch(args []string) error {
 			return err
 		}
 		if args[0] == "project" && len(selected) > 0 {
-			return initWithSkills(selected, func(_ ...string) error { return printNotes(command...) })
+			return initWithSkills(command, selected, printNotes)
 		}
 		if len(selected) > 0 {
 			return runProviders(selected, func(provider string) error {
-				return skillmgr.Run(append(command[1:], "--provider", provider))
+				return skillmgr.Run(slices.Concat(command[1:], []string{"--provider", provider}))
 			})
 		}
 	}
@@ -129,7 +133,7 @@ func splitProviders(args []string) (command, selected []string, err error) {
 			return nil, nil, fmt.Errorf("--provider 뒤에 에이전트 이름을 입력하세요")
 		}
 		name := args[i]
-		if !slices.ContainsFunc(providers, func(p huh.Option[string]) bool { return p.Value == name }) {
+		if !skillmgr.ValidProvider(name) {
 			return nil, nil, fmt.Errorf("지원하지 않는 에이전트: %s", name)
 		}
 		if !slices.Contains(selected, name) {

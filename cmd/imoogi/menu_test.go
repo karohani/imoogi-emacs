@@ -10,16 +10,30 @@ import (
 	"github.com/karohani/imoogi-emacs/internal/skillmgr"
 )
 
-func TestMenuProjectInitReusesGlobalAndAddsSelectedProjectSkills(t *testing.T) {
-	home := t.TempDir()
-	project := t.TempDir()
+func isolateHome(t *testing.T) (home, data string) {
+	t.Helper()
+	home = t.TempDir()
+	data = filepath.Join(home, "data")
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_DATA_HOME", data)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("HERMES_HOME", filepath.Join(home, ".hermes"))
+	return home, data
+}
+
+func isolateProject(t *testing.T) (home, project string) {
+	t.Helper()
+	home, _ = isolateHome(t)
+	project = t.TempDir()
 	t.Chdir(project)
 	if err := os.Mkdir(".git", 0700); err != nil {
 		t.Fatal(err)
 	}
+	return home, project
+}
+
+func TestMenuProjectInitReusesGlobalAndAddsSelectedProjectSkills(t *testing.T) {
+	home, project := isolateProject(t)
 	if err := skillmgr.Run([]string{"install", "--scope", "global", "--provider", "codex"}); err != nil {
 		t.Fatal(err)
 	}
@@ -29,43 +43,35 @@ func TestMenuProjectInitReusesGlobalAndAddsSelectedProjectSkills(t *testing.T) {
 		}
 		return nil
 	}
-	if err := initWithSkills([]string{"codex", "claude-code"}, runNotes); err != nil {
+	if err := initWithSkills([]string{"project", "init"}, []string{"codex", "claude-code"}, runNotes); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(project, ".agents", "skills", projectSkill)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(project, ".agents", "skills", skillmgr.DefaultSkill)); !os.IsNotExist(err) {
 		t.Fatalf("unexpected project Codex skill: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(project, ".claude", "skills", projectSkill, "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(project, ".claude", "skills", skillmgr.DefaultSkill, "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(home, ".agents", "skills", projectSkill, "SKILL.md")
+	file := filepath.Join(home, ".agents", "skills", skillmgr.DefaultSkill, "SKILL.md")
 	if err := os.WriteFile(file, []byte("edited"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := initWithSkills([]string{"codex"}, runNotes); err == nil {
+	if err := initWithSkills([]string{"project", "init"}, []string{"codex"}, runNotes); err == nil {
 		t.Fatal("modified global install silently accepted")
 	}
 }
 
 func TestMenuPartialFailureAndScopedRemoval(t *testing.T) {
-	home := t.TempDir()
-	project := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-	t.Chdir(project)
-	if err := os.Mkdir(".git", 0700); err != nil {
+	home, project := isolateProject(t)
+	if err := skillmgr.Run([]string{"install", skillmgr.DefaultSkill, "--provider", "codex", "--scope", "global"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := skillmgr.Run([]string{"install", projectSkill, "--provider", "codex", "--scope", "global"}); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(home, ".agents", "skills", projectSkill, "SKILL.md")
+	file := filepath.Join(home, ".agents", "skills", skillmgr.DefaultSkill, "SKILL.md")
 	if err := os.WriteFile(file, []byte("edited"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	selected := []string{"codex", "claude-code"}
-	err := initWithSkills(selected, func(...string) error { return nil })
+	err := initWithSkills([]string{"project", "init"}, selected, func(...string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "codex") {
 		t.Fatalf("expected Codex error, got %v", err)
 	}
@@ -73,17 +79,17 @@ func TestMenuPartialFailureAndScopedRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(inventory[projectSkill], []string{"claude-code"}) {
+	if !reflect.DeepEqual(inventory[skillmgr.DefaultSkill], []string{"claude-code"}) {
 		t.Fatalf("wrong project owners: %v", inventory)
 	}
 	var output strings.Builder
-	if err := applySkills("remove", projectSkill, "project", selected, inventory[projectSkill], &output); err != nil {
+	if err := applySkills("remove", skillmgr.DefaultSkill, "project", selected, inventory[skillmgr.DefaultSkill], &output); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "codex") || !strings.Contains(output.String(), "claude-code") {
 		t.Fatal(output.String())
 	}
-	if _, err := os.Stat(filepath.Join(project, ".claude", "skills", projectSkill)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(project, ".claude", "skills", skillmgr.DefaultSkill)); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(file); err != nil || string(data) != "edited" {
@@ -92,17 +98,12 @@ func TestMenuPartialFailureAndScopedRemoval(t *testing.T) {
 }
 
 func TestMenuReadOnlyProviderInventory(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	data := filepath.Join(home, "data")
-	t.Setenv("XDG_DATA_HOME", data)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-	t.Setenv("HERMES_HOME", filepath.Join(home, ".hermes"))
+	_, data := isolateHome(t)
 	if _, err := installedSkills([]string{"codex", "claude-code", "hermes", "antigravity"}, "global"); err != nil {
 		t.Fatal(err)
 	}
 	names, err := skillNames([]string{"list"})
-	if err != nil || !reflect.DeepEqual(names, []string{projectSkill}) {
+	if err != nil || !reflect.DeepEqual(names, []string{skillmgr.DefaultSkill}) {
 		t.Fatalf("catalog=%v error=%v", names, err)
 	}
 	if _, err := os.Stat(data); !os.IsNotExist(err) {

@@ -25,12 +25,17 @@ import (
 //go:embed builtin/SKILL.md
 var builtin []byte
 
-const defaultSkill = "imoogi-project-notes"
+// DefaultSkill is the name of the Korean project-notes skill embedded in the binary.
+const DefaultSkill = "imoogi-project-notes"
 const maxBytes = 32 << 20
 const maxFiles = 1024
 const receiptFile = ".imoogi-install.json"
 
 var validName = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
+
+func validSkillName(name string) bool {
+	return len(name) <= 64 && validName.MatchString(name)
+}
 
 type asset struct {
 	Data       []byte
@@ -82,7 +87,7 @@ func buildBundle(source string, files map[string]asset) (bundle, error) {
 	}
 	name, _ := meta["name"].(string)
 	desc, _ := meta["description"].(string)
-	if !validName.MatchString(name) || len(name) > 64 || strings.TrimSpace(desc) == "" {
+	if !validSkillName(name) || strings.TrimSpace(desc) == "" {
 		return bundle{}, errors.New("SKILL.md requires a lowercase hyphenated name (1–64 characters) and a description")
 	}
 	sum := digest(files)
@@ -120,6 +125,15 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 		err = errors.New("skill exceeds size limit")
 	}
 	return b, err
+}
+
+func readFileLimited(file string, limit int64) ([]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readLimited(f, limit)
 }
 
 func readTree(root string, installed bool) (map[string]asset, error) {
@@ -310,12 +324,7 @@ func importBundle(source, subdir string, client *http.Client) (bundle, error) {
 		if !info.Mode().IsRegular() {
 			return bundle{}, errors.New("expected a skill directory, SKILL.md or ZIP")
 		}
-		f, err := os.Open(source)
-		if err != nil {
-			return bundle{}, err
-		}
-		defer f.Close()
-		data, err = readLimited(f, maxBytes)
+		data, err = readFileLimited(source, maxBytes)
 		if err != nil {
 			return bundle{}, err
 		}

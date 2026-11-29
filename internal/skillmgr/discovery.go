@@ -6,15 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
 // Filtered lists enumerate installations on disk, including skills shared by a
 // teammate before this host's catalog existed. Without filters list shows the catalog.
 func listInstalled(o options, out io.Writer) error {
-	for _, p := range []string{"antigravity", "claude-code", "codex", "hermes"} {
+	for _, p := range slices.Sorted(maps.Keys(providers)) {
 		if o.provider != "" && o.provider != p {
 			continue
 		}
@@ -37,7 +39,7 @@ func listInstalled(o options, out io.Writer) error {
 				return err
 			}
 			for _, e := range entries {
-				if !e.IsDir() || !validName.MatchString(e.Name()) || o.name != "" && o.name != e.Name() {
+				if !e.IsDir() || !validSkillName(e.Name()) || o.name != "" && o.name != e.Name() {
 					continue
 				}
 				skill := filepath.Join(dir, e.Name())
@@ -76,12 +78,7 @@ func manualEntry(dir, name string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("expected regular %s", file)
 	}
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := readLimited(f, maxBytes)
+	data, err := readFileLimited(file, maxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -107,8 +104,16 @@ func unmanaged(o options, dir, dest, scope string, out io.Writer) error {
 	case "used":
 		return writeJSON(useFile, time.Now().UTC())
 	case "status":
-		result := map[string]any{"name": o.name, "provider": o.provider, "path": dest, "scope": scope, "installed": true, "managed": false, "usage": "unobserved", "discovery": "unmanaged skill in provider search path; runtime loading unverified"}
+		result := map[string]any{
+			"name": o.name, "provider": o.provider, "path": dest,
+			"scope": scope, "requested_scope": o.scope,
+			"installed": true, "managed": false, "usage": "unobserved",
+			"discovery": "unmanaged skill in provider search path; runtime loading unverified",
+		}
 		if err = reportedUse(useFile, result); err != nil {
+			return err
+		}
+		if err = addProviderStatus(o.provider, o.name, result); err != nil {
 			return err
 		}
 		return json.NewEncoder(out).Encode(result)
