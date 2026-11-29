@@ -4,13 +4,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
+	"charm.land/huh/v2"
+	"github.com/charmbracelet/x/term"
 	"github.com/karohani/imoogi-emacs/internal/skillmgr"
 )
 
-const usage = `Usage: %s COMMAND
+const usage = `Usage: %s [COMMAND]
 
-  project init [--number N]
+명령 없이 터미널에서 실행하면 대화형 메뉴가 열립니다.
+
+  project init [--number N] [--provider PROVIDER ...]
   add task TITLE [--agent PROVIDER]
   add task-id ID acceptance-test [--title TITLE] [--scenario TEXT] [--agent PROVIDER]
   query tasks [--state STATE] [--id ID] [--agent PROVIDER] [--json]
@@ -23,6 +28,7 @@ const usage = `Usage: %s COMMAND
 Note commands use the calling workspace and start Emacs if needed.
 Migration previews changes unless --apply is given.
 Providers: claude-code, codex, hermes, antigravity.
+Repeat --provider for project init and skill install, status, or remove.
 Scopes: global, project, project-local.
 `
 
@@ -66,22 +72,68 @@ func main() {
 			return
 		}
 	}
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 {
+		if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+			if err := interactiveMenu(); err != nil {
+				fmt.Fprintln(os.Stderr, name+":", err)
+				os.Exit(1)
+			}
+		} else {
+			fmt.Printf(usage, name)
+		}
+		return
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Printf(usage, name)
 		return
 	}
-	var err error
-	if args[0] == "skill" {
-		err = skillmgr.Run(args[1:])
-	} else {
-		var result string
-		result, err = notes(args)
-		if err == nil {
-			fmt.Println(result)
-		}
-	}
-	if err != nil {
+	if err := dispatch(args); err != nil {
 		fmt.Fprintln(os.Stderr, name+":", err)
 		os.Exit(1)
 	}
+}
+
+// dispatch also serves scripts that select the same providers as the menu.
+func dispatch(args []string) error {
+	if len(args) >= 2 && (args[0] == "project" && args[1] == "init" ||
+		args[0] == "skill" && slices.Contains([]string{"install", "remove", "status"}, args[1])) {
+		command, selected, err := splitProviders(args)
+		if err != nil {
+			return err
+		}
+		if args[0] == "project" && len(selected) > 0 {
+			return initWithSkills(selected, func(_ ...string) error { return printNotes(command...) })
+		}
+		if len(selected) > 0 {
+			return runProviders(selected, func(provider string) error {
+				return skillmgr.Run(append(command[1:], "--provider", provider))
+			})
+		}
+	}
+	if args[0] == "skill" {
+		return skillmgr.Run(args[1:])
+	}
+	return printNotes(args...)
+}
+
+// Validate the entire selection before initializing notes or installing any skill.
+func splitProviders(args []string) (command, selected []string, err error) {
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--provider" {
+			command = append(command, args[i])
+			continue
+		}
+		i++
+		if i == len(args) {
+			return nil, nil, fmt.Errorf("--provider 뒤에 에이전트 이름을 입력하세요")
+		}
+		name := args[i]
+		if !slices.ContainsFunc(providers, func(p huh.Option[string]) bool { return p.Value == name }) {
+			return nil, nil, fmt.Errorf("지원하지 않는 에이전트: %s", name)
+		}
+		if !slices.Contains(selected, name) {
+			selected = append(selected, name)
+		}
+	}
+	return command, selected, nil
 }

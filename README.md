@@ -664,10 +664,10 @@ TODO heading에서 `r`을 누르면 조사·요구사항·설계·문제 분석�
 
 #### 개발 폴더에서 CLI 사용하기
 
-`make install-imoogi`를 실행하면 이 저장소의 `bin/imoogi`가 `~/.local/bin/imoogi-emacs`에 연결된다. 전체 경로로 실행하거나 `~/.local/bin`을 PATH에 넣는다. 개발 폴더에서 아래 명령을 실행하면 Emacs가 연결된 프로젝트 노트를 찾아 기록한다. 실행 중인 세션이 없으면 Emacs를 자동으로 시작한다.
+`make install-imoogi`를 실행하면 이 저장소의 `bin/imoogi`가 `~/.local/bin/imoogi-emacs`에 연결된다. 전체 경로로 실행하거나 `~/.local/bin`을 PATH에 넣는다. 터미널에서 인자 없이 `imoogi-emacs`를 실행하면 방향키와 Enter로 작업을 고를 수 있다. 프로젝트 초기화와 스킬 관리 메뉴에서 Space로 에이전트를 여러 개 선택하고 Enter로 확정한다. 초기화할 때 아무도 선택하지 않으면 노트만 연결한다. 스크립트와 에이전트는 아래처럼 명령을 직접 실행한다. Emacs가 연결된 프로젝트 노트를 찾아 기록한다. 실행 중인 세션이 없으면 Emacs를 자동으로 시작한다.
 
 ```sh
-imoogi-emacs project init
+imoogi-emacs project init --provider codex --provider claude-code
 imoogi-emacs add task '로그인 뒤 원래 화면으로 돌아가기'
 imoogi-emacs query tasks --state TODO --json
 imoogi-emacs add task-id "$TASK_ID" acceptance-test --scenario '로그인 후 같은 화면이 열린다' --agent codex
@@ -685,7 +685,7 @@ imoogi-emacs add task-id "$TASK_ID" acceptance-test --scenario '로그인 후 �
 imoogi-emacs skill list
 imoogi-emacs skill list --provider codex --scope global
 imoogi-emacs skill install imoogi-project-notes --provider codex --scope project
-imoogi-emacs skill status imoogi-project-notes --provider codex
+imoogi-emacs skill status imoogi-project-notes --provider codex --provider claude-code
 imoogi-emacs skill remove imoogi-project-notes --provider codex --scope project
 ```
 
