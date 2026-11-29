@@ -732,6 +732,17 @@ When NOERROR is non-nil, return nil and warn instead of signaling."
                          directory imoogi-project-notes--metadata-file-name)))
         (imoogi-project-notes--metadata-file root)))))
 
+(defun imoogi-project-notes--registered-central-target-p (root metadata target)
+  "Allow an external task file only when the local registry confirms TARGET."
+  (and (equal "central" (alist-get 'todo_storage metadata))
+       (cl-some (lambda (entry)
+                  (and (equal "central" (alist-get 'todo-storage entry))
+                       (equal (alist-get 'key metadata) (alist-get 'key entry))
+                       (file-equal-p root (alist-get 'notes-dir entry))
+                       (equal (expand-file-name target)
+                              (expand-file-name (alist-get 'tasks-file entry)))))
+                (imoogi-project-notes--read-registry))))
+
 (defun imoogi-project-notes--metadata-entry (file metadata)
   "Build a registry-compatible entry from METADATA stored in FILE."
   (let* ((root (file-name-directory file))
@@ -748,7 +759,10 @@ When NOERROR is non-nil, return nil and warn instead of signaling."
             (let* ((relative (imoogi-project-notes--alist-string key metadata))
                    (target (expand-file-name relative root)))
               (when (or (file-name-absolute-p relative)
-                        (not (file-in-directory-p target root)))
+                        (not (or (file-in-directory-p target root)
+                                 (and (eq key 'tasks)
+                                      (imoogi-project-notes--registered-central-target-p
+                                       root metadata target)))))
                 (user-error "메타데이터의 %s 경로가 노트 폴더 밖을 가리킵니다: %s"
                             key relative))
               target)))
@@ -2206,7 +2220,7 @@ files are never overwritten."
         (setcar (nthcdr offset object) value)
       (aset object offset value))))
 
-(defun imoogi-project-notes--replace-treemacs-root (old-root new-root)
+(defun imoogi-project-notes--replace-treemacs-root (old-root new-root &optional migrating)
   "Replace OLD-ROOT with NEW-ROOT in existing Treemacs workspaces.
 Never remove a workspace or a project: every project whose path is OLD-ROOT
 keeps its object, label and position, and only its path changes.  Return a
@@ -2225,14 +2239,17 @@ or failed with \"arrayp, nil\" (a window showing another workspace)."
                        (directory-file-name (expand-file-name new-root))))
            (changed nil)
            (failures nil))
-      (dolist (workspace (treemacs-workspaces))
+      (dolist (workspace (append (treemacs-workspaces)
+                                 (and migrating (fboundp 'treemacs-disabled-workspaces)
+                                      (treemacs-disabled-workspaces))))
         (dolist (project (treemacs-workspace->projects workspace))
-            (when (equal old-path
-                         (directory-file-name
-                          (expand-file-name (treemacs-project->path project))))
-            (imoogi-project-notes--set-treemacs-struct-slot
-             'treemacs-project 'path project new-path)
-            (cl-pushnew workspace changed :test #'eq))))
+          (let ((path (directory-file-name (expand-file-name (treemacs-project->path project)))))
+            (when (or (equal old-path path)
+                      (and migrating
+                           (equal new-path (imoogi-project-notes--migration-path path old-path new-path))))
+              (imoogi-project-notes--set-treemacs-struct-slot
+               'treemacs-project 'path project new-path)
+              (cl-pushnew workspace changed :test #'eq)))))
       (when changed
         ;; Open Treemacs windows still index projects by the old path, so a
         ;; window showing a changed workspace is rebuilt from the workspace.
@@ -3804,25 +3821,30 @@ no enabled mounted root is currently attached."
         (push (cons (alist-get 'file record) pos) occurrences)))
     (nreverse occurrences)))
 
+(defun imoogi-project-notes--retarget-buffer-file (target)
+  "Retarget the current buffer after its entire directory was moved to TARGET's parent."
+  (setq default-directory (file-name-directory target)
+        buffer-file-name target
+        buffer-file-truename (abbreviate-file-name (file-truename target))
+        buffer-file-number (file-attribute-file-identifier (file-attributes target)))
+  (when buffer-auto-save-file-name
+    (setq buffer-auto-save-file-name (make-auto-save-file-name)))
+  (set-visited-file-modtime)
+  (unless (equal (buffer-name) (file-name-nondirectory target))
+    (rename-buffer (file-name-nondirectory target) t)))
+
 (defun imoogi-project-notes--retarget-buffers
     (buffers old-directory new-directory entry)
   "Retarget BUFFERS from OLD-DIRECTORY to NEW-DIRECTORY and attach ENTRY."
   (let ((old-directory (file-name-as-directory (expand-file-name old-directory))))
     (dolist (buffer buffers)
       (when-let* ((file (buffer-file-name buffer)))
-        (let ((target (expand-file-name
-                       (file-relative-name file old-directory)
-                       new-directory)))
-          (with-current-buffer buffer
-            (setq default-directory (file-name-directory target))
-            ;; SOURCE no longer exists after the CLI succeeds, so update the
-            ;; visited identity directly instead of asking Emacs to inspect
-            ;; or rename the old path again.
-            (setq buffer-file-name target)
-            (set-visited-file-modtime)
-            (rename-buffer (file-name-nondirectory target) t)
-            (imoogi-project-notes--set-buffer-context entry)
-            (imoogi-project-notes--apply-buffer-status entry)))))))
+        (with-current-buffer buffer
+          ;; SOURCE no longer exists after the move CLI succeeds.
+          (imoogi-project-notes--retarget-buffer-file
+           (expand-file-name (file-relative-name file old-directory) new-directory))
+          (imoogi-project-notes--set-buffer-context entry)
+          (imoogi-project-notes--apply-buffer-status entry))))))
 
 (defun imoogi-project-notes--remove-local-entry (entry)
   "Remove local registry ENTRY after it has moved to a mounted root."

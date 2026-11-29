@@ -3,8 +3,14 @@
 (require 'cl-lib)
 (require 'json)
 
-(defun imoogi-project-notes--migration-digest (root)
-  "Fingerprint names, contents and link targets beneath ROOT, including dotfiles."
+(defun imoogi-project-notes--migration-file-hash (file)
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (secure-hash 'sha256 (current-buffer))))
+
+(defun imoogi-project-notes--migration-manifest (root)
+  "List names, content hashes and link targets beneath ROOT, including dotfiles."
   (let (entries)
     (cl-labels
         ((walk (dir)
@@ -18,15 +24,17 @@
                  (walk file))
                 ((file-regular-p file)
                  (push (list relative 'file
-                             (with-temp-buffer
-                               (set-buffer-multibyte nil)
-                               (insert-file-contents-literally file)
-                               (secure-hash 'sha256 (current-buffer))))
+                             (imoogi-project-notes--migration-file-hash file))
                        entries))
                 (t (user-error "Unsupported note file: %s" file)))))))
       (walk root))
-    (let ((print-length nil) (print-level nil))
-      (secure-hash 'sha256 (encode-coding-string (prin1-to-string entries) 'utf-8)))))
+    entries))
+
+(defun imoogi-project-notes--migration-digest (root)
+  (let ((print-length nil) (print-level nil))
+    (secure-hash 'sha256 (encode-coding-string
+                          (prin1-to-string (imoogi-project-notes--migration-manifest root))
+                          'utf-8))))
 
 (defun imoogi-project-notes--migration-path (file old new)
   "Map FILE at or beneath OLD to NEW.  Preserve directory spelling."
@@ -45,21 +53,33 @@
                     (slash (and relative (string-match "/" relative)))
                     (first (and relative (substring relative 0 slash)))
                     (candidate (and first (expand-file-name first base))))
-               (when (and candidate (file-equal-p candidate old))
+               (when (and candidate
+                          (or (file-equal-p candidate old)
+                              ;; Done replay may see a decomposed legacy name
+                              ;; after OLD was retired.  Confirm the matching
+                              ;; spelling names the same destination object.
+                              (and (not (file-exists-p old))
+                                   (equal (ucs-normalize-NFC-string first)
+                                          (ucs-normalize-NFC-string (file-name-nondirectory old)))
+                                   (file-equal-p new (expand-file-name first (file-name-directory new))))))
                  (concat new (if slash (substring relative slash) "")))))))))
 
-(defun imoogi-project-notes--migration-write-json (file value)
-  "Atomically publish VALUE as JSON in FILE."
+(defun imoogi-project-notes--migration-write (file contents coding)
+  "Atomically publish CONTENTS in FILE using CODING."
   (make-directory (file-name-directory file) t)
   (let ((temp (make-temp-file (concat file ".tmp-"))))
     (unwind-protect
         (progn
-          (with-temp-file temp
-            (let ((coding-system-for-write 'utf-8-unix)
-                  (json-encoding-pretty-print t))
-              (insert (json-encode value) "\n")))
+          (let ((coding-system-for-write coding))
+            (write-region contents nil temp nil 'silent))
+          (when (file-exists-p file) (set-file-modes temp (file-modes file)))
           (rename-file temp file t))
       (when (file-exists-p temp) (delete-file temp)))))
+
+(defun imoogi-project-notes--migration-write-json (file value)
+  "Atomically publish VALUE as JSON in FILE."
+  (let ((json-encoding-pretty-print t))
+    (imoogi-project-notes--migration-write file (concat (json-encode value) "\n") 'utf-8-unix)))
 
 (defun imoogi-project-notes--migration-id (dir)
   "Identify the directory object at DIR, rejecting symlink substitution."
@@ -89,11 +109,11 @@ Return the names of changed files so their open buffers can be refreshed."
                   (insert-file-contents file)
                   (delay-mode-hooks (org-mode))
                   (let ((positions (org-element-map (org-element-parse-buffer) 'link
-                                     (lambda (link)
-                                       (when (and (eq (org-element-property :format link) 'bracket)
-                                                  (equal (org-element-property :raw-link link)
-                                                         (concat "file:" before)))
-                                         (+ (org-element-property :begin link) 7))))))
+                                                    (lambda (link)
+                                                      (when (and (eq (org-element-property :format link) 'bracket)
+                                                                 (equal (org-element-property :raw-link link)
+                                                                        (concat "file:" before)))
+                                                        (+ (org-element-property :begin link) 7))))))
                     (when positions
                       (dolist (position (reverse positions))
                         (goto-char position)
@@ -116,28 +136,52 @@ Return the names of changed files so their open buffers can be refreshed."
 
 (defun imoogi-project-notes--migrate-org-indexes (map-file)
   "Retarget Agenda and Org ID paths for which MAP-FILE returns a new value."
-    (let ((targets (if (stringp org-agenda-files)
-                       (imoogi-org--current-agenda-targets)
-                     org-agenda-files)))
-      (dolist (target targets)
-        (let* ((path (expand-file-name target org-directory))
-               (mapped (funcall map-file path)))
-          (when mapped (imoogi-project-notes--replace-agenda-target path mapped)))))
-    (when org-id-track-globally
-      (unless org-id-locations (org-id-locations-load))
-      (when (hash-table-p org-id-locations)
-        (let (mapped)
-          (maphash (lambda (id file)
-                     (when-let* ((target (funcall map-file (expand-file-name file))))
-                       (push (cons id target) mapped)))
-                   org-id-locations)
-          (dolist (item mapped) (puthash (car item) (cdr item) org-id-locations))
-          (setq org-id-files (mapcar (lambda (file)
-                                       (or (funcall map-file (expand-file-name file))
-                                           file))
-                                     org-id-files))
-          (when (or mapped (file-exists-p org-id-locations-file))
-            (org-id-locations-save))))))
+  (let ((targets (if (stringp org-agenda-files)
+                     (imoogi-org--current-agenda-targets)
+                   org-agenda-files)))
+    (dolist (target targets)
+      (let* ((path (expand-file-name target org-directory))
+             (mapped (funcall map-file path)))
+        (when mapped (imoogi-project-notes--replace-agenda-target path mapped)))))
+  (when org-id-track-globally
+    (unless org-id-locations (org-id-locations-load))
+    (when (hash-table-p org-id-locations)
+      (let (mapped)
+        (maphash (lambda (id file)
+                   (when-let* ((target (funcall map-file (expand-file-name file))))
+                     (push (cons id target) mapped)))
+                 org-id-locations)
+        (dolist (item mapped) (puthash (car item) (cdr item) org-id-locations))
+        (setq org-id-files (mapcar (lambda (file)
+                                     (or (funcall map-file (expand-file-name file))
+                                         file))
+                                   org-id-files))
+        (when (or mapped (file-exists-p org-id-locations-file))
+          (org-id-locations-save))))))
+
+(defun imoogi-project-notes--migration-treemacs (old new)
+  "Retarget live projects and path records in lazily loaded Treemacs state."
+  (let* ((file (if (boundp 'treemacs-persist-file) treemacs-persist-file
+                 (locate-user-emacs-file ".cache/treemacs-persist")))
+         (buffer (and file (find-buffer-visiting file))))
+    (when (and buffer (buffer-modified-p buffer))
+      (user-error "Save or close the modified Treemacs persistence file: %s" file))
+    (when (imoogi-project-notes--replace-treemacs-root old new t)
+      (user-error "Treemacs workspace update failed for %s" old))
+    (when (and file (file-readable-p file))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (let ((inhibit-modification-hooks t) changed)
+          (while (re-search-forward "^ - path :: \\(.*\\)$" nil t)
+            (let* ((previous (match-string 1))
+                   (target (save-match-data (imoogi-project-notes--migration-path previous old new))))
+              (when target
+                (replace-match (if (string-prefix-p "~/" previous)
+                                   (abbreviate-file-name target) target) t t nil 1)
+                (setq changed t))))
+          (when changed
+            (imoogi-project-notes--migration-write file (buffer-string) buffer-file-coding-system)
+            (when buffer (with-current-buffer buffer (revert-buffer t t t)))))))))
 
 (defun imoogi-project-notes--migrate-mappings (old new &optional rewritten)
   "Persist registry and session paths for a verified copy of OLD at NEW.
@@ -147,7 +191,7 @@ Every update can be replayed after a partial mapping update."
         changed)
     (dolist (entry entries)
       (dolist (key '(notes-dir project-file journal-file tasks-file source-root
-                     effective-source-root))
+                               effective-source-root))
         (when-let* ((target (imoogi-project-notes--migration-path
                              (alist-get key entry) old new)))
           (setf (alist-get key entry) target)
@@ -158,13 +202,13 @@ Every update can be replayed after a partial mapping update."
     (dolist (b (buffer-list))
       (with-current-buffer b
         (when-let* ((target (imoogi-project-notes--migration-path buffer-file-name old new)))
-          (set-visited-file-name target t)
-          (set-buffer-modified-p nil)
-          (set-visited-file-modtime)
+          ;; A folder move carries assets along with the document.  Running
+          ;; single-file rename hooks here would import those assets again.
+          (imoogi-project-notes--retarget-buffer-file target)
           (when (member (file-relative-name target new) rewritten)
             (revert-buffer t t t)))
         (dolist (var '(default-directory imoogi-project-notes-source-root
-                       imoogi-project-notes-directory-local dired-directory))
+                                         imoogi-project-notes-directory-local dired-directory))
           (when-let* (((boundp var))
                       (target (imoogi-project-notes--migration-path
                                (symbol-value var) old new)))
@@ -177,10 +221,7 @@ Every update can be replayed after a partial mapping update."
       (dolist (pair imoogi-project-perspective-alist)
         (when-let* ((target (imoogi-project-notes--migration-path (car pair) old new)))
           (setcar pair target))))
-    (when (imoogi-project-notes--replace-treemacs-root old new)
-      (user-error "Treemacs workspace update failed for %s" old))
-    ;; A failed previous attempt may have changed live objects without saving.
-    (when (fboundp 'treemacs--persist) (treemacs--persist))
+    (imoogi-project-notes--migration-treemacs old new)
     (when (fboundp 'imoogi-perspective-state-save) (imoogi-perspective-state-save))
     (imoogi-project-notes--rebuild-context-directories)))
 
@@ -197,8 +238,8 @@ Apply index changes before committing registry paths so repair is replayable."
       (let ((metadata (imoogi-project-notes--read-metadata-file metadata-file)))
         (when (equal (alist-get 'key entry) (alist-get 'key metadata))
           (pcase-dolist (`(,field . ,key) '((project-file . overview)
-                                           (tasks-file . tasks)
-                                           (journal-file . journal)))
+                                            (tasks-file . tasks)
+                                            (journal-file . journal)))
             (let* ((previous (alist-get field entry))
                    (relative (alist-get key metadata))
                    (target (expand-file-name relative new)))
@@ -257,14 +298,19 @@ Apply index changes before committing registry paths so repair is replayable."
                 (error "Note copy verification failed for %s" old))
               (setq rewritten (imoogi-project-notes--migration-central-links old new stage))
               (setq record (copy-tree `((source . ,old) (destination . ,new)
-                             (phase . "verified") (digest . ,digest)
-                             (destination_digest . ,(if rewritten
-                                                        (imoogi-project-notes--migration-digest stage)
-                                                      digest))
-                             (rewritten . ,(vconcat rewritten))
-                             (original . ,(imoogi-project-notes--migration-id old))
-                             (stage . ,stage)
-                             (copy . ,(imoogi-project-notes--migration-id stage)))))
+                                        (phase . "verified") (digest . ,digest)
+                                        (destination_digest . ,(if rewritten
+                                                                   (imoogi-project-notes--migration-digest stage)
+                                                                 digest))
+                                        (rewritten . ,(vconcat rewritten))
+                                        (original_hashes . ,(vconcat
+                                                             (mapcar (lambda (file)
+                                                                       (vector file (imoogi-project-notes--migration-file-hash
+                                                                                     (expand-file-name file old))))
+                                                                     rewritten)))
+                                        (original . ,(imoogi-project-notes--migration-id old))
+                                        (stage . ,stage)
+                                        (copy . ,(imoogi-project-notes--migration-id stage)))))
               (funcall save record)
               (setq published t phase "verified"))
           (unless published (delete-directory stage t)))))
@@ -303,12 +349,25 @@ Apply index changes before committing registry paths so repair is replayable."
       (funcall save record)
       (setq phase "cleanup"))
     (when (equal phase "cleanup")
-      (when (imoogi-project-notes--migration-existing-p backup)
-        (unless (and (equal (alist-get 'original record) (imoogi-project-notes--migration-id backup))
-                     (equal (alist-get 'copy record) (imoogi-project-notes--migration-id new))
-                     (equal (or (alist-get 'destination_digest record) (alist-get 'digest record))
+      (unless (and (equal (alist-get 'copy record) (imoogi-project-notes--migration-id new))
+                   (equal (or (alist-get 'destination_digest record) (alist-get 'digest record))
                           (imoogi-project-notes--migration-digest new)))
-          (user-error "Retired source or destination replaced: %s" backup))
+        (user-error "Destination changed before cleanup: %s" new))
+      (when (imoogi-project-notes--migration-existing-p backup)
+        (unless (equal (alist-get 'original record) (imoogi-project-notes--migration-id backup))
+          (user-error "Retired source was replaced: %s" backup))
+        (unless (equal (alist-get 'digest record) (imoogi-project-notes--migration-digest backup))
+          ;; A previous cleanup may have removed only part of the retired
+          ;; tree.  Delete surviving entries only if each still matches its
+          ;; verified original, including the pre-rebase central links.
+          (let ((expected (make-hash-table :test #'equal)))
+            (dolist (item (imoogi-project-notes--migration-manifest new))
+              (puthash (car item) item expected))
+            (seq-doseq (item (alist-get 'original_hashes record))
+              (puthash (elt item 0) (list (elt item 0) 'file (elt item 1)) expected))
+            (dolist (item (imoogi-project-notes--migration-manifest backup))
+              (unless (equal item (gethash (car item) expected))
+                (user-error "Retired file changed; preserving %s" (expand-file-name (car item) backup))))))
         (delete-directory backup t))
       (setf (alist-get 'phase record) "done")
       (funcall save record))))
@@ -378,7 +437,9 @@ Apply index changes before committing registry paths so repair is replayable."
                       journal `((version . 1) (folders . ,(vconcat records))))))
                   (setq status "done"))
                 (when (and apply (equal status "done"))
-                  (imoogi-project-notes--migration-repair-missing-files dest))
+                  (imoogi-project-notes--migration-repair-missing-files dest)
+                  (when (equal phase "done")
+                    (imoogi-project-notes--migration-treemacs source dest)))
                 (push `((source . ,source) (destination . ,dest) (status . ,status)) results)))
             (nreverse results)))
       (when locked (let ((create-lockfiles t)) (unlock-file journal))))))

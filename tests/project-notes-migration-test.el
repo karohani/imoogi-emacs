@@ -178,3 +178,36 @@
       (should (equal org-agenda-files (list (alist-get 'tasks-file entry))))
       (should (equal (alist-get 'journal-file entry)
                      (expand-file-name (gethash "archived-id" org-id-locations)))))))
+
+(ert-deftest imoogi-migration-refuses-new-files-in-interrupted-cleanup ()
+  (imoogi-migration-test--home
+    (let ((delete-original (symbol-function 'delete-directory))
+          backup)
+      (cl-letf (((symbol-function 'delete-directory)
+                 (lambda (dir &rest args)
+                   (if (string-prefix-p ".imoogi-retired-" (file-name-nondirectory dir))
+                       (progn (setq backup dir) (error "simulated interrupted cleanup"))
+                     (apply delete-original dir args)))))
+        (should-error (imoogi-project-notes-migrate t)))
+      (should (file-directory-p backup))
+      (with-temp-file (expand-file-name "later" backup) (insert "preserve"))
+      (should-error (imoogi-project-notes-migrate t))
+      (should (file-exists-p (expand-file-name "later" backup)))
+      (delete-file (expand-file-name "later" backup))
+      (delete-file (expand-file-name "tasks.org" backup))
+      (should (equal "done" (alist-get 'status (car (imoogi-project-notes-migrate t))))))))
+
+(defvar treemacs-persist-file)
+(ert-deftest imoogi-migration-updates-unloaded-treemacs-state-on-replay ()
+  (imoogi-migration-test--home
+    (let ((treemacs-persist-file (expand-file-name "tree-state" home)))
+      (imoogi-project-notes-migrate t)
+      (with-temp-file treemacs-persist-file
+        (insert "* COMMENT Work\n** Notes\n - path :: " old
+                "\n** Code\n - path :: " source "\n"))
+      (imoogi-project-notes-migrate t)
+      (with-temp-buffer
+        (insert-file-contents treemacs-persist-file)
+        (should (equal (buffer-string)
+                       (concat "* COMMENT Work\n** Notes\n - path :: " new
+                               "\n** Code\n - path :: " source "\n")))))))
