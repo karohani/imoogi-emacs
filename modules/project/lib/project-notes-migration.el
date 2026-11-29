@@ -81,6 +81,43 @@
   (let ((json-encoding-pretty-print t))
     (imoogi-project-notes--migration-write file (concat (json-encode value) "\n") 'utf-8-unix)))
 
+(defun imoogi-project-notes--with-file-lock (file active-message fn)
+  "Run FN while holding an exclusive Emacs lockfile on FILE.
+Signal a `user-error' with ACTIVE-MESSAGE if FILE is already locked."
+  (make-directory (file-name-directory file) t)
+  (let ((create-lockfiles t))
+    (when (file-locked-p file) (user-error "%s" active-message))
+    ;; Concurrent starts must not prompt or steal the winning process's lock.
+    (cl-letf (((symbol-function 'ask-user-about-lock)
+               (lambda (&rest _) (user-error "%s" active-message))))
+      (lock-file file))
+    (unless (eq t (file-locked-p file))
+      (user-error "Could not lock %s" file))
+    (unwind-protect (funcall fn) (unlock-file file))))
+
+(defun imoogi-project-notes--migration-write-registry (entries)
+  "Atomically write ENTRIES to the project notes registry."
+  (imoogi-project-notes--migration-write-json
+   (imoogi-project-notes--registry-file)
+   `((version . 1) (projects . ,(vconcat entries)))))
+
+(defun imoogi-project-notes--migration-backup-path (source)
+  "Return the sibling retirement path for SOURCE."
+  (expand-file-name
+   (concat ".imoogi-retired-" (secure-hash 'sha256 source))
+   (file-name-directory source)))
+
+(defun imoogi-project-notes--migration-source-matches-p (record dir)
+  "Return non-nil if DIR matches RECORD's verified source ID and digest."
+  (and (equal (alist-get 'original record) (imoogi-project-notes--migration-id dir))
+       (equal (alist-get 'digest record) (imoogi-project-notes--migration-digest dir))))
+
+(defun imoogi-project-notes--migration-dest-matches-p (record dir)
+  "Return non-nil if DIR matches RECORD's verified copy ID and digest."
+  (and (equal (alist-get 'copy record) (imoogi-project-notes--migration-id dir))
+       (equal (or (alist-get 'destination_digest record) (alist-get 'digest record))
+              (imoogi-project-notes--migration-digest dir))))
+
 (defun imoogi-project-notes--migration-id (dir)
   "Identify the directory object at DIR, rejecting symlink substitution."
   (when (and (not (file-symlink-p dir)) (file-directory-p dir))
@@ -187,7 +224,6 @@ Return the names of changed files so their open buffers can be refreshed."
   "Persist registry and session paths for a verified copy of OLD at NEW.
 Every update can be replayed after a partial mapping update."
   (let ((entries (imoogi-project-notes--read-registry))
-        (registry (imoogi-project-notes--registry-file))
         changed)
     (dolist (entry entries)
       (dolist (key '(notes-dir project-file journal-file tasks-file source-root
@@ -197,8 +233,7 @@ Every update can be replayed after a partial mapping update."
           (setf (alist-get key entry) target)
           (setq changed t))))
     (when changed
-      (imoogi-project-notes--migration-write-json
-       registry `((version . 1) (projects . ,(vconcat entries)))))
+      (imoogi-project-notes--migration-write-registry entries))
     (dolist (b (buffer-list))
       (with-current-buffer b
         (when-let* ((target (imoogi-project-notes--migration-path buffer-file-name old new)))
@@ -254,8 +289,7 @@ Apply index changes before committing registry paths so repair is replayable."
                 (setf (alist-get field entry) target)))))))
     (when fixes
       (imoogi-project-notes--migrate-org-indexes (lambda (file) (cdr (assoc file fixes))))
-      (imoogi-project-notes--migration-write-json
-       (imoogi-project-notes--registry-file) `((version . 1) (projects . ,(vconcat entries))))
+      (imoogi-project-notes--migration-write-registry entries)
       (imoogi-project-notes--rebuild-context-directories))))
 
 (defun imoogi-project-notes--migration-check-buffers (old new)
@@ -275,9 +309,7 @@ Apply index changes before committing registry paths so repair is replayable."
 (defun imoogi-project-notes--migrate-one (old new record save)
   "Complete one verified migration and checkpoint RECORD with SAVE."
   (let* ((parent (file-name-directory new))
-         (backup (expand-file-name
-                  (concat ".imoogi-retired-" (secure-hash 'sha256 old))
-                  (file-name-directory old)))
+         (backup (imoogi-project-notes--migration-backup-path old))
          (phase (alist-get 'phase record)))
     (imoogi-project-notes--migration-check-buffers old new)
     (unless phase
@@ -322,36 +354,27 @@ Apply index changes before committing registry paths so repair is replayable."
                        (equal (alist-get 'copy record) (imoogi-project-notes--migration-id stage)))
             (user-error "Staged copy is unavailable for %s" new))
           (rename-file stage new)))
-      (unless (and (equal (alist-get 'copy record) (imoogi-project-notes--migration-id new))
-                   (equal (alist-get 'original record) (imoogi-project-notes--migration-id old))
-                   (equal (alist-get 'digest record) (imoogi-project-notes--migration-digest old))
-                   (equal (or (alist-get 'destination_digest record) (alist-get 'digest record))
-                          (imoogi-project-notes--migration-digest new)))
+      (unless (and (imoogi-project-notes--migration-dest-matches-p record new)
+                   (imoogi-project-notes--migration-source-matches-p record old))
         (user-error "Source or destination changed since verification: %s" old))
       (imoogi-project-notes--migrate-mappings old new (append (alist-get 'rewritten record) nil))
       (setf (alist-get 'phase record) "mapped")
       (funcall save record)
       (setq phase "mapped"))
     (when (equal phase "mapped")
-      (unless (and (equal (alist-get 'copy record) (imoogi-project-notes--migration-id new))
-                   (equal (or (alist-get 'destination_digest record) (alist-get 'digest record))
-                          (imoogi-project-notes--migration-digest new)))
+      (unless (imoogi-project-notes--migration-dest-matches-p record new)
         (user-error "Destination changed before source retirement: %s" new))
       (when (imoogi-project-notes--migration-existing-p old)
-        (unless (and (equal (alist-get 'original record) (imoogi-project-notes--migration-id old))
-                     (equal (alist-get 'digest record) (imoogi-project-notes--migration-digest old)))
+        (unless (imoogi-project-notes--migration-source-matches-p record old)
           (user-error "Source changed before retirement: %s" old))
         (rename-file old backup))
-      (unless (and (equal (alist-get 'original record) (imoogi-project-notes--migration-id backup))
-                   (equal (alist-get 'digest record) (imoogi-project-notes--migration-digest backup)))
+      (unless (imoogi-project-notes--migration-source-matches-p record backup)
         (user-error "Retired source changed, preserving it: %s" backup))
       (setf (alist-get 'phase record) "cleanup")
       (funcall save record)
       (setq phase "cleanup"))
     (when (equal phase "cleanup")
-      (unless (and (equal (alist-get 'copy record) (imoogi-project-notes--migration-id new))
-                   (equal (or (alist-get 'destination_digest record) (alist-get 'digest record))
-                          (imoogi-project-notes--migration-digest new)))
+      (unless (imoogi-project-notes--migration-dest-matches-p record new)
         (user-error "Destination changed before cleanup: %s" new))
       (when (imoogi-project-notes--migration-existing-p backup)
         (unless (equal (alist-get 'original record) (imoogi-project-notes--migration-id backup))
@@ -380,69 +403,63 @@ Apply index changes before committing registry paths so repair is replayable."
          (new (file-name-as-directory (file-truename (imoogi-project-notes-root))))
          (journal (locate-user-emacs-file ".cache/project-notes-migration-v1.json"))
          (json-object-type 'alist) (json-array-type 'list) (json-key-type 'symbol)
-         (locked nil))
+         (run
+          (lambda ()
+            (let* ((data (when (file-exists-p journal) (json-read-file journal)))
+                   (records (alist-get 'folders data))
+                   (names (when (file-directory-p old)
+                            (cl-loop for path in (directory-files old t directory-files-no-dot-files-regexp)
+                                     when (and (file-directory-p path)
+                                               (not (cl-find path records
+                                                             :key (lambda (r)
+                                                                    (imoogi-project-notes--migration-backup-path
+                                                                     (alist-get 'source r)))
+                                                             :test #'equal)))
+                                     collect (file-name-nondirectory path))))
+                   results)
+              (when (and data (not (equal 1 (alist-get 'version data))))
+                (user-error "Unsupported migration journal: %s" journal))
+              (dolist (record records)
+                (when (equal (file-name-directory (alist-get 'source record)) old)
+                  (cl-pushnew (file-name-nondirectory (alist-get 'source record)) names :test #'equal)))
+              (dolist (name (sort names #'string-lessp))
+                (let* ((source (expand-file-name name old))
+                       (dest (expand-file-name name new))
+                       (record (cl-find source records :key (lambda (r) (alist-get 'source r)) :test #'equal))
+                       (phase (alist-get 'phase record))
+                       (status (cond
+                                ((and record (not (equal dest (alist-get 'destination record)))) "conflict")
+                                ((equal phase "done")
+                                 (if (or (imoogi-project-notes--migration-existing-p source)
+                                         (not (equal (alist-get 'copy record)
+                                                     (imoogi-project-notes--migration-id dest))))
+                                     "conflict" "done"))
+                                ((and phase (member phase '("verified" "mapped" "cleanup"))) "resume")
+                                ((or phase (file-symlink-p source)
+                                     (imoogi-project-notes--migration-existing-p dest)) "conflict")
+                                (t "ready"))))
+                  (when (and apply (not (equal status "done")))
+                    (when (equal status "conflict")
+                      (user-error "Migration conflict: %s -> %s" source dest))
+                    (imoogi-project-notes--migrate-one
+                     source dest record
+                     (lambda (updated)
+                       (setq records (cons updated (delq record records)) record updated)
+                       (imoogi-project-notes--migration-write-json
+                        journal `((version . 1) (folders . ,(vconcat records))))))
+                    (setq status "done"))
+                  (when (and apply (equal status "done"))
+                    (imoogi-project-notes--migration-repair-missing-files dest)
+                    (when (equal phase "done")
+                      (imoogi-project-notes--migration-treemacs source dest)))
+                  (push `((source . ,source) (destination . ,dest) (status . ,status)) results)))
+              (nreverse results)))))
     (when (or (string-prefix-p old new) (string-prefix-p new old))
       (user-error "Overlapping source and destination: %s, %s" old new))
-    (unwind-protect
-        (progn
-          (when apply
-            (make-directory (file-name-directory journal) t)
-            (when (file-locked-p journal) (user-error "Migration is already running"))
-            (let ((create-lockfiles t)) (lock-file journal))
-            (unless (eq t (file-locked-p journal))
-              (user-error "Could not lock the migration journal: %s" journal))
-            (setq locked t))
-          (let* ((data (when (file-exists-p journal) (json-read-file journal)))
-                 (records (alist-get 'folders data))
-                 (names (when (file-directory-p old)
-                          (cl-loop for path in (directory-files old t directory-files-no-dot-files-regexp)
-                                   when (and (file-directory-p path)
-                                             (not (cl-find path records
-                                                           :key (lambda (r)
-                                                                  (expand-file-name
-                                                                   (concat ".imoogi-retired-" (secure-hash 'sha256 (alist-get 'source r)))
-                                                                   old))
-                                                           :test #'equal)))
-                                   collect (file-name-nondirectory path))))
-                 results)
-            (when (and data (not (equal 1 (alist-get 'version data))))
-              (user-error "Unsupported migration journal: %s" journal))
-            (dolist (record records)
-              (when (equal (file-name-directory (alist-get 'source record)) old)
-                (cl-pushnew (file-name-nondirectory (alist-get 'source record)) names :test #'equal)))
-            (dolist (name (sort names #'string-lessp))
-              (let* ((source (expand-file-name name old))
-                     (dest (expand-file-name name new))
-                     (record (cl-find source records :key (lambda (r) (alist-get 'source r)) :test #'equal))
-                     (phase (alist-get 'phase record))
-                     (status (cond
-                              ((and record (not (equal dest (alist-get 'destination record)))) "conflict")
-                              ((equal phase "done")
-                               (if (or (imoogi-project-notes--migration-existing-p source)
-                                       (not (equal (alist-get 'copy record)
-                                                   (imoogi-project-notes--migration-id dest))))
-                                   "conflict" "done"))
-                              ((and phase (member phase '("verified" "mapped" "cleanup"))) "resume")
-                              ((or phase (file-symlink-p source)
-                                   (imoogi-project-notes--migration-existing-p dest)) "conflict")
-                              (t "ready"))))
-                (when (and apply (not (equal status "done")))
-                  (when (equal status "conflict")
-                    (user-error "Migration conflict: %s -> %s" source dest))
-                  (imoogi-project-notes--migrate-one
-                   source dest record
-                   (lambda (updated)
-                     (setq records (cons updated (delq record records)) record updated)
-                     (imoogi-project-notes--migration-write-json
-                      journal `((version . 1) (folders . ,(vconcat records))))))
-                  (setq status "done"))
-                (when (and apply (equal status "done"))
-                  (imoogi-project-notes--migration-repair-missing-files dest)
-                  (when (equal phase "done")
-                    (imoogi-project-notes--migration-treemacs source dest)))
-                (push `((source . ,source) (destination . ,dest) (status . ,status)) results)))
-            (nreverse results)))
-      (when locked (let ((create-lockfiles t)) (unlock-file journal))))))
+    (if apply
+        (imoogi-project-notes--with-file-lock
+         journal "Migration is already running" run)
+      (funcall run))))
 
 (provide 'imoogi-project-notes-migration)
 ;;; project-notes-migration.el ends here

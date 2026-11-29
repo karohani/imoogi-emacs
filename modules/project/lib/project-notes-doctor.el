@@ -5,6 +5,7 @@
 
 (declare-function imoogi-project-notes-migrate "project-notes-migration")
 (declare-function imoogi-project-notes--migration-write-json "project-notes-migration")
+(declare-function imoogi-project-notes--with-file-lock "project-notes-migration")
 
 (defun imoogi-doctor--observe-notes ()
   (vconcat (imoogi-project-notes-migrate nil)))
@@ -86,15 +87,9 @@ Return an alist suitable for `json-encode'."
   (let ((file (expand-file-name "imoogi/data-version.json" user-emacs-directory)))
     (if dry-run
         (imoogi-doctor--run file t)
-      (make-directory (file-name-directory file) t)
-      (let ((create-lockfiles t))
-        (when (file-locked-p file) (user-error "Another doctor is active: %s" file))
-        ;; Concurrent starts must not prompt or steal the winning process's lock.
-        (cl-letf (((symbol-function 'ask-user-about-lock)
-                   (lambda (&rest _) (user-error "Another doctor is active: %s" file))))
-          (lock-file file))
-        (unless (eq t (file-locked-p file)) (user-error "Could not lock doctor state: %s" file))
-        (unwind-protect (imoogi-doctor--run file nil) (unlock-file file))))))
+      (imoogi-project-notes--with-file-lock
+       file (format "Another doctor is active: %s" file)
+       (lambda () (imoogi-doctor--run file nil))))))
 
 (provide 'imoogi-project-notes-doctor)
 ;;; project-notes-doctor.el ends here

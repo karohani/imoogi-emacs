@@ -30,6 +30,10 @@ type options struct {
 	hooks, scopeExplicit                  bool
 }
 
+func validScope(scope string) bool {
+	return scope == "global" || scope == "project" || scope == "project-local"
+}
+
 func parse(args []string) (options, error) {
 	var o options
 	if len(args) == 0 {
@@ -72,15 +76,13 @@ func parse(args []string) (options, error) {
 	}
 	switch o.action {
 	case "list":
-		if o.name != "" && (!validName.MatchString(o.name) || len(o.name) > 64) || seen["--subdir"] {
+		if o.name != "" && !validSkillName(o.name) || seen["--subdir"] {
 			return o, errors.New(usage)
 		}
-		if seen["--provider"] {
-			if _, ok := providers[o.provider]; !ok {
-				return o, errors.New("unknown provider")
-			}
+		if seen["--provider"] && !ValidProvider(o.provider) {
+			return o, errors.New("unknown provider")
 		}
-		if !slices.Contains([]string{"global", "project", "project-local"}, o.scope) {
+		if !validScope(o.scope) {
 			return o, errors.New(usage)
 		}
 	case "import":
@@ -88,13 +90,13 @@ func parse(args []string) (options, error) {
 			return o, errors.New(usage)
 		}
 	case "install", "status", "remove", "used":
-		if _, ok := providers[o.provider]; !ok {
+		if !ValidProvider(o.provider) {
 			return o, errors.New("select --provider codex, claude-code, hermes or antigravity")
 		}
 		if o.name == "" && o.action != "remove" {
-			o.name = defaultSkill
+			o.name = DefaultSkill
 		}
-		if !validName.MatchString(o.name) || len(o.name) > 64 || o.subdir != "" || !slices.Contains([]string{"global", "project", "project-local"}, o.scope) {
+		if !validSkillName(o.name) || o.subdir != "" || !validScope(o.scope) {
 			return o, errors.New(usage)
 		}
 	default:
@@ -152,7 +154,7 @@ func writeJSON(file string, v any) error {
 	return os.Rename(f.Name(), file)
 }
 func loadBundle(dir, name string) (bundle, error) {
-	if name == defaultSkill {
+	if name == DefaultSkill {
 		return builtinBundle(), nil
 	}
 	var b bundle
@@ -214,13 +216,13 @@ func listSkills(o options, dir string, out io.Writer) error {
 	if o.provider != "" || o.scopeExplicit {
 		return listInstalled(o, out)
 	}
-	names := []string{defaultSkill}
+	names := []string{DefaultSkill}
 	entries, err := os.ReadDir(filepath.Join(dir, "catalog"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	for _, e := range entries {
-		if n, ok := strings.CutSuffix(e.Name(), ".json"); ok && validName.MatchString(n) {
+		if n, ok := strings.CutSuffix(e.Name(), ".json"); ok && validSkillName(n) {
 			names = append(names, n)
 		}
 	}
@@ -276,7 +278,7 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if b.Name == defaultSkill {
+		if b.Name == DefaultSkill {
 			return errors.New("name reserved by the embedded skill")
 		}
 		if err = writeJSON(filepath.Join(dir, "catalog", b.Name+".json"), b); err != nil {
@@ -391,30 +393,8 @@ func run(args []string, out io.Writer) error {
 			if err = reportedUse(useFile, result); err != nil {
 				return err
 			}
-			if o.provider == "hermes" {
-				// Hermes records by profile and skill name, not project or installed content hash.
-				usagePath, err := skillPath("hermes", "global", ".usage.json")
-				if err != nil {
-					return err
-				}
-				raw, err := os.ReadFile(usagePath)
-				if err == nil {
-					var records map[string]struct {
-						Count *int       `json:"use_count"`
-						Last  *time.Time `json:"last_used_at"`
-					}
-					if err = json.Unmarshal(raw, &records); err != nil {
-						return fmt.Errorf("read Hermes usage: %w", err)
-					}
-					if record, ok := records[o.name]; ok {
-						result["hermes_profile_usage"] = record
-					}
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return err
-				}
-			}
-			if o.provider == "claude-code" {
-				result["provider_usage_command"] = "/skill-doctor"
+			if err = addProviderStatus(o.provider, o.name, result); err != nil {
+				return err
 			}
 		}
 		return json.NewEncoder(out).Encode(result)
@@ -474,6 +454,35 @@ func reportedUse(useFile string, result map[string]any) error {
 		result["usage"] = "reported by skill used"
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	return nil
+}
+
+func addProviderStatus(provider, name string, result map[string]any) error {
+	if provider == "hermes" {
+		// Hermes records by profile and skill name, not project or installed content hash.
+		usagePath, err := skillPath("hermes", "global", ".usage.json")
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(usagePath)
+		if err == nil {
+			var records map[string]struct {
+				Count *int       `json:"use_count"`
+				Last  *time.Time `json:"last_used_at"`
+			}
+			if err = json.Unmarshal(raw, &records); err != nil {
+				return fmt.Errorf("read Hermes usage: %w", err)
+			}
+			if record, ok := records[name]; ok {
+				result["hermes_profile_usage"] = record
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if provider == "claude-code" {
+		result["provider_usage_command"] = "/skill-doctor"
 	}
 	return nil
 }
