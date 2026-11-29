@@ -6,12 +6,12 @@ import (
 )
 
 func TestNotesCommandValidation(t *testing.T) {
-	for _, args := range [][]string{{"migrate", "--typo"}, {"query"}, {"unknown"}} {
+	for _, args := range [][]string{{"doctor", "--apply"}, {"doctor", "--dry-run", "extra"}, {"migrate", "--typo"}, {"query"}, {"unknown"}} {
 		if err := validate(args); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
 	}
-	for _, args := range [][]string{{"migrate"}, {"migrate", "--apply"}, {"query", "tasks"}, {"project", "init"}, {"add", "task", "한글 메시지"}} {
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--dry-run"}, {"migrate"}, {"migrate", "--apply"}, {"query", "tasks"}, {"project", "init"}, {"add", "task", "한글 메시지"}} {
 		if err := validate(args); err != nil {
 			t.Fatal(err)
 		}

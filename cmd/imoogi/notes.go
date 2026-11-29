@@ -26,23 +26,31 @@ const receiver = `(let* ((path (pop server-eval-args-left))
   (unless (equal (bound-and-true-p imoogi-project-notes-cli-version) 1)
     (load (expand-file-name "modules/project/26-project-notes.el" root) nil t))
   (let ((value
-         (if (equal (car args) "migrate")
-             (progn (require 'json)
-                    (json-encode (vconcat (imoogi-project-notes-migrate (member "--apply" args)))))
+         (cond
+          ((equal (car args) "doctor")
+           (load (expand-file-name "modules/project/lib/project-notes-doctor.el" root) nil t)
+           (json-encode (imoogi-project-notes-doctor (member "--dry-run" args))))
+          ((equal (car args) "migrate")
+           (json-encode (vconcat (imoogi-project-notes-migrate (member "--apply" args)))))
+          (t
            (unless (fboundp 'imoogi-cli-dispatch)
              (unless (featurep 'imoogi-emacsctl)
                (load (expand-file-name "modules/development/30-emacsctl.el" root) nil t))
              (load (expand-file-name "modules/project/imoogi-cli-notes.el" root) nil t))
-           (imoogi-cli-dispatch (alist-get 'cwd req) args))))
+           (imoogi-cli-dispatch (alist-get 'cwd req) args)))))
     (write-region value nil (concat path ".response") nil 'silent))
   t)`
 
 func validate(args []string) error {
-	if len(args) == 1 && args[0] == "migrate" {
+	if len(args) == 1 && (args[0] == "migrate" || args[0] == "doctor") {
 		return nil
 	}
 	if len(args) >= 2 {
 		switch args[0] {
+		case "doctor":
+			if len(args) == 2 && args[1] == "--dry-run" {
+				return nil
+			}
 		case "migrate":
 			if len(args) == 2 && args[1] == "--apply" {
 				return nil

@@ -14,6 +14,7 @@ const usage = `Usage: %s COMMAND
   add task TITLE [--agent PROVIDER]
   add task-id ID acceptance-test [--title TITLE] [--scenario TEXT] [--agent PROVIDER]
   query tasks [--state STATE] [--id ID] [--agent PROVIDER] [--json]
+  doctor [--dry-run]    데이터 버전을 한 단계씩 갱신
   migrate [--apply]     이전 절차 보기: migrate --help
   skill list [NAME] [--provider PROVIDER] [--scope SCOPE]
   skill import SOURCE [--subdir PATH]
@@ -23,6 +24,15 @@ Note commands use the calling workspace and start Emacs if needed.
 Migration previews changes unless --apply is given.
 Providers: claude-code, codex, hermes, antigravity.
 Scopes: global, project, project-local.
+`
+
+const doctorHelp = `이 PC의 데이터를 설치한 CLI가 지원하는 버전까지 한 단계씩 갱신합니다.
+
+  %[1]s doctor --dry-run   적용할 단계와 현재 상태를 확인합니다.
+  %[1]s doctor             각 단계를 실행하고 검증에 성공할 때마다 버전을 기록합니다.
+
+첫 단계는 기존 프로젝트·학습 노트를 satelite로 이전합니다.
+중단되면 doctor를 다시 실행하세요. 이미 최신이면 적용할 단계가 없습니다.
 `
 
 const migrationHelp = `이 PC의 기존 프로젝트·학습 노트를 이전합니다.
@@ -39,10 +49,22 @@ const migrationHelp = `이 PC의 기존 프로젝트·학습 노트를 이전합
 func main() {
 	name := filepath.Base(os.Args[0])
 	args := os.Args[1:]
-	if len(args) == 2 && ((args[0] == "migrate" && (args[1] == "--help" || args[1] == "-h")) ||
-		(args[0] == "help" && args[1] == "migrate")) {
-		fmt.Printf(migrationHelp, name)
-		return
+	if len(args) == 2 {
+		command := ""
+		switch {
+		case args[0] == "help":
+			command = args[1]
+		case args[1] == "--help" || args[1] == "-h":
+			command = args[0]
+		}
+		switch command {
+		case "doctor":
+			fmt.Printf(doctorHelp, name)
+			return
+		case "migrate":
+			fmt.Printf(migrationHelp, name)
+			return
+		}
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Printf(usage, name)

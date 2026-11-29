@@ -675,6 +675,8 @@ imoogi-emacs add task-id "$TASK_ID" acceptance-test --scenario '로그인 후 �
 
 `TASK_ID`에는 작업을 추가할 때 출력된 ID를 넣는다. 사람이 작성할 때는 `--agent`를 생략한다. 에이전트가 생성한 작업과 산출물에는 Org 속성 `IMOOGI_AGENT`로 provider 이름이 기록된다.
 
+업데이트한 PC에서는 `imoogi-emacs doctor --dry-run`으로 필요한 데이터 변경을 확인하고 `imoogi-emacs doctor`로 적용한다. 여러 버전 차이가 나면 한 단계씩 검증하고 기록한다. 실패 원인을 해결한 뒤 같은 명령을 실행하면 마지막으로 검증한 버전부터 이어간다. 검증된 데이터 버전은 Emacs 사용자 디렉터리의 `imoogi/data-version.json`에 저장한다. 첫 단계는 기존 프로젝트·학습 노트를 satelite로 옮긴다.
+
 기존 노트는 `imoogi-emacs migrate`로 폴더별 이전 계획을 확인한 뒤 `imoogi-emacs migrate --apply`로 옮긴다. 이전 상태는 Emacs 사용자 디렉터리의 `.cache/project-notes-migration-v1.json`에 저장된다. 기본 경로를 쓸 때는 전역 설정 파일이 필요 없다. 다른 경로를 쓸 때는 `~/.config/imoogi/config.json`에 `{"schema_version":1,"notes_root":"/절대/경로"}`를 지정한다. XDG_CONFIG_HOME이 있으면 그 아래의 `imoogi/config.json`을 읽는다.
 
 #### 에이전트 스킬 설치와 사용 확인

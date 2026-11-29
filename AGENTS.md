@@ -24,6 +24,15 @@ Codex and Claude Code both load it directly. `.claude/rules/moai/**` expands the
 mechanisms (`.agents/skills/**` mirrors skills for Codex); it does not override a cross-harness
 clause here. Compression removed rationale and incident records, never an obligation.
 
+**Installed data upgrades.** Route every change that requires existing installations to adapt
+their persisted data or layout through `imoogi-emacs doctor`. Register one adjacent transition
+(`N → N+1`) and preserve every earlier transition. Keep data (version, observations, plan and
+results), pure calculations (derive a plan from observations), and actions (read, apply, verify,
+checkpoint) separate. Apply steps in order and record a version only after verifying its result.
+Keep each step safe to resume. A dry run must leave managed data and version state untouched.
+Test multi-version upgrades, retry after interruption, current-version no-op and rejection of
+unsupported future versions. Preserve existing migration command interfaces.
+
 **Capability bindings.** Names below are the neutral tool classes; a row exists only where a
 harness driving this contract lacks the capability.
 
