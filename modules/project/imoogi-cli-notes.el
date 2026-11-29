@@ -11,7 +11,7 @@
         (unless (member name allowed) (user-error "알 수 없는 옵션: %s" name))
         (when (assoc name options) (user-error "중복 옵션: %s" name))
         (push (cons name
-                    (if (equal name "--json") t
+                    (if (member name '("--json" "--parent-options")) t
                       (let ((value (pop args)))
                         (unless (and value (not (string-prefix-p "--" value))
                                      (imoogi-emacsctl--task-line-p value))
@@ -23,8 +23,8 @@
         (user-error "지원하지 않는 provider: %s" agent)))
     options))
 
-(defun imoogi-cli--add-task (entry title agent)
-  "Append TITLE to ENTRY's task file and return its ID."
+(defun imoogi-cli--add-task (entry title agent &optional parent)
+  "Append TITLE to ENTRY's tasks or PARENT's subtree and return its ID."
   (unless (and title (imoogi-emacsctl--task-line-p title))
     (user-error "작업 제목은 한 줄로 입력하세요"))
   (imoogi-project-notes--ensure-entry-mutable entry "작업 추가")
@@ -34,9 +34,19 @@
     (imoogi-project-notes--endpoint-preimage 'task (current-buffer) "작업 추가")
     (unless (car org-not-done-keywords) (user-error "미완료 TODO 상태가 없습니다"))
     (atomic-change-group
-      (goto-char (point-max))
-      (unless (bolp) (insert "\n"))
-      (insert "* " (car org-not-done-keywords) " " title "\n")
+      (let ((level 1))
+        (if parent
+            (let ((matches (cl-remove-if-not
+                            (lambda (task) (equal parent (alist-get 'selector (cdr task))))
+                            (imoogi-cli--select-tasks entry '(("--parent-options" . t))))))
+              (unless (length= matches 1)
+                (user-error "상위 작업을 찾을 수 없거나 중복되었습니다. 작업 목록을 다시 확인하세요"))
+              (goto-char (caar matches))
+              (setq level (org-get-valid-level (org-outline-level) 1))
+              (org-end-of-subtree t t))
+          (goto-char (point-max)))
+        (unless (bolp) (insert "\n"))
+        (insert (make-string level ?*) " " (car org-not-done-keywords) " " title "\n"))
       (forward-line -1)
       (org-entry-put nil "ID" id)
       (when (eq 'central (imoogi-project-notes--entry-todo-storage entry))
@@ -55,6 +65,10 @@
          (state-filter (cdr (assoc "--state" options)))
          (id-filter (cdr (assoc "--id" options)))
          (agent-filter (cdr (assoc "--agent" options)))
+         (parent-options (assoc "--parent-options" options))
+         (snapshot (when parent-options
+                     (secure-hash 'sha256 (concat (file-truename buffer-file-name) "\0"
+                                                  (secure-hash 'sha256 (current-buffer))))))
          rows)
     (org-map-entries
      (lambda ()
@@ -75,7 +89,10 @@
                             (and legacy (imoogi-project-notes--entry-equal-p entry legacy))))))
            (push (cons (point)
                        `((id . ,id) (state . ,state) (title . ,(org-get-heading t t t t))
-                         (agent . ,agent)))
+                         (agent . ,agent)
+                         ,@(when parent-options
+                             `((selector . ,(or id (format "org-pos:%s:%d" snapshot (point))))
+                               (level . ,(org-outline-level))))))
                  rows)))))
     (nreverse rows)))
 
@@ -174,13 +191,18 @@ A separate nested source project keeps its own project.el identity."
                     (`("add" "task" ,title . ,rest)
                      (imoogi-cli--add-task
                       entry title (cdr (assoc "--agent" (imoogi-cli--options rest '("--agent"))))))
+                    (`("add" "subtask" ,parent ,title . ,rest)
+                     (imoogi-cli--add-task
+                      entry title (cdr (assoc "--agent" (imoogi-cli--options rest '("--agent"))))
+                      parent))
                     (`("add" "task-id" ,id "acceptance-test" . ,rest)
                      (imoogi-cli--artifact entry id (imoogi-cli--options
                                                      rest '("--title" "--scenario" "--agent"))))
                     (`("query" "tasks" . ,rest)
                      (imoogi-cli--format-tasks entry (imoogi-cli--options
-                                                      rest '("--state" "--id" "--agent" "--json"))))
+                                                      rest '("--state" "--id" "--agent" "--json" "--parent-options"))))
                     (_ (user-error "지원하지 않는 노트 명령: %s" args))))))))))))
 
+(provide 'imoogi-cli-subtasks)
 (provide 'imoogi-cli-notes)
 ;;; imoogi-cli-notes.el ends here
