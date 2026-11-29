@@ -567,7 +567,7 @@ Perspective의 파일/Dired 버퍼와 창 배치는 정상 종료 시 저장되�
 ### 프로젝트 기록 (`project-notes`)
 
 개인 메모는 `~/notes/`, 프로젝트 기록은 소스와 분리된
-`~/project-notes/` 아래에 둔다. 프로젝트에서 `C-c h p m s`
+`~/satelite/010. projects/` 아래에 둔다. 프로젝트에서 `C-c h p m s`
 (`M-x imoogi-project-notes-setup`)를 실행하면 프로젝트 번호를 입력받아
 기본 문서와 자료 폴더를 만든다. 예를 들어 `260925.01`은 2026년 9월 25일
 첫 번째 일일 목표이고, PC에서는 `260925.01-프로젝트명`처럼 표시된다.
@@ -586,7 +586,7 @@ Perspective의 파일/Dired 버퍼와 창 배치는 정상 종료 시 저장되�
   permanent/                 org-roam 영구 노트
   agenda.org                 개인 할 일 / 중앙 관리 선택 시 프로젝트 할 일
   scratch.org                분류 전 메모 (Scratch 명령에서 생성)
-~/project-notes/<번호>-<프로젝트명>/
+~/satelite/010. projects/<번호>-<프로젝트명>/
   project.org                목적·범위·현재 상황·큰 작업 요약
   tasks.org                  실제 TODO와 완료 조건
   journal.org                작업 기록·worktree별 재개 지점
@@ -661,6 +661,42 @@ TODO heading에서 `r`을 누르면 조사·요구사항·설계·문제 분석�
 중앙 관리에서는 `tasks.org`가 중앙 Agenda 문서로 안내한다. 프로젝트별 선택은
 등록 정보에 저장되며, 설정 변경만으로 기존 TODO를 이동하거나 복제하지 않는다.
 프로젝트별 작업 파일은 Org Agenda에 등록하여 개인 일정과 함께 조회한다.
+
+#### 개발 폴더에서 CLI 사용하기
+
+`make install-imoogi`를 실행하면 이 저장소의 `bin/imoogi`가 `~/.local/bin/imoogi-emacs`에 연결된다. 전체 경로로 실행하거나 `~/.local/bin`을 PATH에 넣는다. 개발 폴더에서 아래 명령을 실행하면 Emacs가 연결된 프로젝트 노트를 찾아 기록한다. 실행 중인 세션이 없으면 Emacs를 자동으로 시작한다.
+
+```sh
+imoogi-emacs project init
+imoogi-emacs add task '로그인 뒤 원래 화면으로 돌아가기'
+imoogi-emacs query tasks --state TODO --json
+imoogi-emacs add task-id "$TASK_ID" acceptance-test --scenario '로그인 후 같은 화면이 열린다' --agent codex
+```
+
+`TASK_ID`에는 작업을 추가할 때 출력된 ID를 넣는다. 사람이 작성할 때는 `--agent`를 생략한다. 에이전트가 생성한 작업과 산출물에는 Org 속성 `IMOOGI_AGENT`로 provider 이름이 기록된다.
+
+기존 노트는 `imoogi-emacs migrate`로 폴더별 이전 계획을 확인한 뒤 `imoogi-emacs migrate --apply`로 옮긴다. 이전 상태는 Emacs 사용자 디렉터리의 `.cache/project-notes-migration-v1.json`에 저장된다. 기본 경로를 쓸 때는 전역 설정 파일이 필요 없다. 다른 경로를 쓸 때는 `~/.config/imoogi/config.json`에 `{"schema_version":1,"notes_root":"/절대/경로"}`를 지정한다. XDG_CONFIG_HOME이 있으면 그 아래의 `imoogi/config.json`을 읽는다.
+
+#### 에이전트 스킬 설치와 사용 확인
+
+```sh
+imoogi-emacs skill list
+imoogi-emacs skill list --provider codex --scope global
+imoogi-emacs skill install imoogi-project-notes --provider codex --scope project
+imoogi-emacs skill status imoogi-project-notes --provider codex
+imoogi-emacs skill remove imoogi-project-notes --provider codex --scope project
+```
+
+`global`은 사용자 전체, `project`는 저장소에서 팀과 공유하는 설치다. `project-local`은 현재 저장소에 설치하고 Git에서 제외한다. 전역 설치가 있으면 프로젝트 안에 중복 설치하지 않는다. 한국어 기본 스킬은 바이너리에 포함된다. 외부 스킬은 `skill import 주소`로 먼저 가져온 다음 이름을 골라 설치한다. 리소스가 있으면 전체 스킬이 담긴 GitHub 폴더 또는 ZIP 주소를 사용한다.
+
+| Provider | 사용자 전체 | 프로젝트 | 확인할 사항 |
+|---|---|---|---|
+| Codex | `~/.agents/skills` | `.agents/skills` | `agents/openai.yaml`을 함께 설치한다. |
+| Claude Code | `~/.claude/skills` | `.claude/skills` | frontmatter의 hook이 있으면 검토 후 `--allow-hooks`로 설치한다. |
+| Hermes | `~/.hermes/skills` | `.hermes/skills` | 프로젝트 스킬은 Hermes에서 해당 저장소를 신뢰해야 한다. |
+| Antigravity | `~/.gemini/config/skills` | `.agent/skills` | 호환 경로에 설치해 Codex 설치 파일과 구분한다. |
+
+`status`는 설치된 경로, 해시, 수정 여부와 관측된 사용 기록을 보여 준다. 한국어 기본 스킬은 호출 시 `skill used`로 사용을 기록한다. 사용 기록이 없으면 `unobserved`로 표시한다. [Codex 스킬](https://developers.openai.com/codex/skills/) · [Claude Code 스킬](https://code.claude.com/docs/en/skills) · [Hermes 스킬](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) · [Antigravity 스킬](https://antigravity.google/docs/skills)
 
 #### SD 카드·SSD의 프로젝트·학습 노트
 
@@ -745,7 +781,7 @@ SQLite 파일은 재생성 가능한 파생 캐시일 뿐이고 Org 파일이 �
 
 강의·책·자격시험처럼 소스 코드 폴더가 없는 학습도 project-notes 안에서 관리한다.
 `C-c h p m S` 또는 `M-x imoogi-project-notes-setup-study`를 실행하고 학습 이름을
-입력하면 `~/project-notes/YY.NN-학습명/`을 만든다. 같은 해의 기존 번호를 확인해
+입력하면 `~/satelite/010. projects/YY.NN-학습명/`을 만든다. 같은 해의 기존 번호를 확인해
 `26.01`, `26.02`처럼 두 자리 순번을 자동으로 증가시킨다.
 
 생성 직후 노트 폴더 자체를 루트로 하는 Perspective와 Treemacs workspace가 열리고
@@ -775,7 +811,7 @@ SQLite 파일은 재생성 가능한 파생 캐시일 뿐이고 Org 파일이 �
 ```
 
 ```text
-~/project-notes/26.01-operating-systems/
+~/satelite/010. projects/26.01-operating-systems/
   .imoogi-project.json       폴더 유형·ID·문서 배치 메타데이터
   study.org                 학습 목적·범위·현재 진행 상황
   tasks.org                 읽기·과제·시험 TODO
@@ -882,7 +918,7 @@ OS 키보드 입력 언어는 변경하지 않는다.
 기존 노트와 `README.org`는 덮어쓰지 않고 빠진 폴더만 보충하므로 재실행해도 된다.
 저장 위치는 `M-x customize-variable RET imoogi-mothership-directory`로 변경한다.
 초기화는 명령 실행 시에만 수행한다. 기존 `~/notes/`를 이동하거나 Org·Org-roam·
-Agenda 설정을 바꾸지 않으며, `~/project-notes/`의 기존 구성도 유지한다.
+Agenda 설정을 바꾸지 않으며, 프로젝트 노트의 기존 구성도 유지한다.
 이 명령은 새 폴더 구조를 준비하며 다른 장비의 개인 노트를 동기화하지는 않는다.
 
 ### Mothership 노트 명령

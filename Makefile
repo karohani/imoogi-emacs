@@ -32,7 +32,7 @@ CLIPBOARD_PREFIX ?= $(HOME)/.local/bin
 IMOOGI_CLIP_VERSION ?= dev
 
 .DEFAULT_GOAL := help
-.PHONY: help emacs-install emacs-prewarm emacs-where install toolchain-setup tmux-install tmux-check grammars build build-all build-anki-bin build-toolchain build-provenance build-anki build-org-preview build-clipboard build-notes build-emacsctl install-clipboard clipboard-version provenance-generate provenance-verify outdated doctor verify-vendor fmt fmt-check lint test test-elisp test-go test-shell ci-local clean-elc clean
+.PHONY: help emacs-install emacs-prewarm emacs-where install toolchain-setup tmux-install tmux-check grammars build build-all build-anki-bin build-toolchain build-provenance build-anki build-org-preview build-clipboard build-notes build-imoogi install-imoogi build-emacsctl install-clipboard clipboard-version provenance-generate provenance-verify outdated doctor verify-vendor fmt fmt-check lint test test-elisp test-go test-shell ci-local clean-elc clean
 
 help: ## 이 도움말
 	@echo "imoogi-emacs"
@@ -61,6 +61,7 @@ help: ## 이 도움말
 	@echo "  make build-anki          Org→Anki 백엔드를 $(ANKI_PREFIX) 에 설치"
 	@echo "  make build-clipboard     클립보드 자산 CLI를 bin/에 빌드"
 	@echo "  make build-notes         프로젝트 노트 안전 이동 CLI를 bin/에 빌드"
+	@echo "  make install-imoogi         노트·스킬 CLI를 ~/.local/bin/imoogi-emacs로 설치"
 	@echo "  make build-emacsctl         에이전트→Emacs 알림 CLI를 bin/에 빌드"
 	@echo "  make install-clipboard   클립보드 자산 CLI를 $(CLIPBOARD_PREFIX) 에 설치"
 	@echo "  make clipboard-version   빌드된 클립보드 CLI 버전 확인"
@@ -109,7 +110,7 @@ grammars: ## tree-sitter 문법을 vendor/tree-sitter/ 로 빌드한다 (온라�
 build: ## 모든 Go 패키지가 컴파일되는지 검사한다
 	@$(GO) build ./...
 
-build-all: build-toolchain build-anki-bin build-org-preview build-clipboard build-notes build-emacsctl build-provenance ## 모든 Go CLI를 bin/에 빌드한다
+build-all: build-toolchain build-anki-bin build-org-preview build-clipboard build-notes build-imoogi build-emacsctl build-provenance ## 모든 Go CLI를 bin/에 빌드한다
 	@echo "모든 Go CLI 빌드 완료: bin/"
 
 build-toolchain: ## 언어 도구 설치 CLI를 bin/에 빌드한다
@@ -131,6 +132,16 @@ build-org-preview: ## 로컬 Org 브라우저 미리보기 서버를 빌드한�
 build-clipboard: ## 클립보드 텍스트·파일·이미지 판별 및 자산 복사 CLI를 빌드한다
 	@mkdir -p bin
 	@$(GO) build -ldflags "-X main.version=$(IMOOGI_CLIP_VERSION)" -o bin/imoogi-clip ./cmd/imoogi-clip
+
+build-imoogi: ## 노트와 스킬을 관리하는 통합 CLI를 빌드한다
+	@mkdir -p bin
+	@$(GO) build -o bin/imoogi ./cmd/imoogi
+
+install-imoogi: build-imoogi ## ~/.local/bin/imoogi-emacs로 연결한다
+	@mkdir -p "$(HOME)/.local/bin"
+	@dest="$(HOME)/.local/bin/imoogi-emacs"; target="$(CURDIR)/bin/imoogi"; \
+	if [ -L "$$dest" ] && [ "$$(readlink "$$dest")" = "$$target" ]; then exit 0; fi; \
+	ln -s "$$target" "$$dest"
 
 build-notes: ## 프로젝트 노트 검증 이동 CLI를 bin/에 빌드한다
 	@mkdir -p bin

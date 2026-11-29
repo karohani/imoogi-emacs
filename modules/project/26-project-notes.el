@@ -14,6 +14,9 @@
 (require 'seq)
 (require 'subr-x)
 
+(defconst imoogi-project-notes-cli-version 1
+  "Protocol revision accepted by the unified CLI transport.")
+
 (defgroup imoogi-project-notes nil
   "Project-scoped note files outside source trees."
   :group 'imoogi)
@@ -4108,14 +4111,15 @@ Agenda paths are changed and the original directory is removed."
     (princ "imoogi에서 프로젝트를 선택할 때 보이는 경로는 소스 작업 폴더입니다.\n")
     (princ "예: ~/workspace/imoogi-emacs/\n\n")
     (princ "Org 문서는 소스나 Git worktree 안에 만들지 않습니다. 기본 문서 위치는\n")
-    (princ "별도의 번호-프로젝트명 ~/project-notes/ 폴더입니다.\n")
-    (princ "예: ~/project-notes/260925.01-imoogi-emacs/project.org\n\n")
+    (princ (format "%s 아래의 번호-프로젝트명 폴더입니다.\n"
+                   (abbreviate-file-name (imoogi-project-notes-root))))
+    (princ "예: 260925.01-imoogi-emacs/project.org\n\n")
     (princ "번호는 월간 2601.1, 연간 26.01, 일간 260925.01처럼 직접 입력합니다.\n")
     (princ "C-c h p m s  현재 소스 작업 폴더에 문서 폴더를 연결·생성\n")
     (princ "C-u C-c h p m s  문서가 저장될 폴더를 직접 지정\n")
     (princ "C-c h p m S  소스 폴더 없이 학습 노트와 작업공간 생성\n")
     (princ "C-c h p m l  등록된 프로젝트 또는 학습 노트를 선택·이동\n\n")
-    (princ "학습 노트는 ~/project-notes/YY.NN-학습명/ 아래에 생성되며\n")
+    (princ "학습 노트는 같은 위치의 YY.NN-학습명/ 아래에 생성되며\n")
     (princ "노트 폴더 자체가 Perspective와 Treemacs의 작업공간이 됩니다.\n\n")
     (princ "같은 Git 저장소의 worktree는 한 문서 폴더를 공유하지만 journal의\n")
     (princ "재개 지점은 실제 작업 폴더별로 나뉩니다. 기존 문서는 덮어쓰지 않습니다.\n")))
