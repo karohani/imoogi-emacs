@@ -112,3 +112,44 @@
       (should (equal (file-name-directory new) (imoogi-project-notes-root)))
       (let ((imoogi-project-notes-directory old))
         (should-error (imoogi-project-notes-root) :type 'user-error)))))
+
+(ert-deftest imoogi-migration-rebases-generated-central-agenda-links ()
+  (imoogi-migration-test--home
+    (let* ((central (expand-file-name "notes/agenda.org" home))
+           (entry (imoogi-project-notes--entry "central-project" source old 'project))
+           (before (file-relative-name central old))
+           (after (file-relative-name central new))
+           (metadata (imoogi-project-notes--metadata-file old)))
+      (make-directory (file-name-directory central) t)
+      (with-temp-file central (insert "* TODO keep\n"))
+      (setf (alist-get 'tasks-file entry) central (alist-get 'todo-storage entry) "central")
+      (imoogi-project-notes--write-registry (list entry))
+      (imoogi-project-notes--ensure-metadata entry "2026-01-01")
+      (dolist (name '("project.org" "tasks.org" "journal.org"))
+        (with-temp-file (expand-file-name name old)
+          (insert "- [[file:" before "][할 일]]\n#+begin_src org\n[[file:" before "][샘플]]\n#+end_src\n")))
+      (let ((buffer (find-file-noselect (expand-file-name "tasks.org" old))))
+        (should-not (equal before after))
+        (imoogi-project-notes-migrate t)
+        (dolist (name '("project.org" "tasks.org" "journal.org"))
+          (with-temp-buffer
+            (insert-file-contents (expand-file-name name new))
+            (should (equal (buffer-string)
+                           (concat "- [[file:" after "][할 일]]\n#+begin_src org\n[[file:"
+                                   before "][샘플]]\n#+end_src\n")))))
+        (with-current-buffer buffer
+          (should (string-match-p (regexp-quote (concat "[[file:" after)) (buffer-string))))
+        (should (equal after (alist-get 'tasks (imoogi-project-notes--read-metadata-file
+                                                (expand-file-name (file-name-nondirectory metadata) new)))))
+        (should (equal central (alist-get 'tasks-file (car (imoogi-project-notes--read-registry)))))))))
+
+(ert-deftest imoogi-migration-holds-its-journal-lock-with-editor-locks-off ()
+  (imoogi-migration-test--home
+    (let ((create-lockfiles nil)
+          (locked nil))
+      (cl-letf (((symbol-function 'imoogi-project-notes--migrate-mappings)
+                 (lambda (&rest _)
+                   (setq locked (file-locked-p
+                                 (locate-user-emacs-file ".cache/project-notes-migration-v1.json"))))))
+        (imoogi-project-notes-migrate t))
+      (should (eq locked t)))))
