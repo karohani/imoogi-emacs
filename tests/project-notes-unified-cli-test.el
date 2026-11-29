@@ -3,8 +3,16 @@
 (require 'ert)
 (load (expand-file-name "modules/project/imoogi-cli-notes.el" imoogi-emacs-dir) nil t)
 
+(defmacro imoogi-cli-notes-test--isolated (&rest body)
+  "Exercise note persistence without switching the session's UI workspace."
+  (declare (indent 0) (debug t))
+  `(imoogi-project-notes-test--isolated
+     (cl-letf (((symbol-function 'imoogi-project-notes--restore-workspace) #'ignore)
+               ((symbol-function 'imoogi-project-notes--open-study-workspace) #'ignore))
+       ,@body)))
+
 (ert-deftest imoogi-cli-notes-project-task-query-and-artifact ()
-  (imoogi-project-notes-test--isolated
+  (imoogi-cli-notes-test--isolated
     (let* ((notes (imoogi-cli-dispatch root '("project" "init" "--number" "26.01")))
            (tasks (expand-file-name "tasks.org" notes))
            (id (imoogi-cli-dispatch root '("add" "task" "로그인 확인" "--agent" "codex")))
@@ -30,7 +38,7 @@
       (should-error (imoogi-cli-dispatch root '("query" "tasks" "--unknown"))))))
 
 (ert-deftest imoogi-cli-notes-central-project-isolation ()
-  (imoogi-project-notes-test--isolated
+  (imoogi-cli-notes-test--isolated
     (let* ((other (expand-file-name "second" sandbox))
            (agenda (expand-file-name "agenda.org" personal))
            (imoogi-project-notes-todo-storage 'central))
@@ -52,7 +60,7 @@
             (should-not (string-match-p "저장 전" (imoogi-project-notes-test--read agenda)))))))))
 
 (ert-deftest imoogi-cli-notes-resolve-workspace-subdirectory ()
-  (imoogi-project-notes-test--isolated
+  (imoogi-cli-notes-test--isolated
     (let ((nested (expand-file-name "src/ui/" root)))
       (make-directory nested t)
       (let ((notes (imoogi-cli-dispatch root '("project" "init" "--number" "26.01"))))
@@ -61,7 +69,7 @@
           (should (string-match-p id (imoogi-cli-dispatch root '("query" "tasks")))))))))
 
 (ert-deftest imoogi-cli-notes-study-inside-unrelated-git-workspace ()
-  (imoogi-project-notes-test--isolated
+  (imoogi-cli-notes-test--isolated
     (make-directory imoogi-project-notes-directory t)
     (should (zerop (call-process "git" nil nil nil "init" "-q" imoogi-project-notes-directory)))
     (let* ((study (imoogi-project-notes-setup-study "영어" nil "26.01"))
@@ -74,7 +82,7 @@
         (should-error (imoogi-cli-dispatch sibling '("query" "tasks")) :type 'user-error)))))
 
 (ert-deftest imoogi-cli-notes-resolve-unicode-directory-alias ()
-  (imoogi-project-notes-test--isolated
+  (imoogi-cli-notes-test--isolated
     (require 'ucs-normalize)
     (let* ((registered (expand-file-name "한글/" root))
            (cwd (ucs-normalize-NFD-string registered))
