@@ -206,6 +206,10 @@ func readReceipt(dir string) (receipt, error) {
 
 // Run dispatches the arguments following "imoogi-emacs skill".
 func Run(args []string) error { return run(args, os.Stdout) }
+
+// RunTo dispatches a skill command and writes the result to out.
+func RunTo(args []string, out io.Writer) error { return run(args, out) }
+
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		_, err := fmt.Fprintln(out, usage)
