@@ -59,3 +59,16 @@
         (should (equal notes (imoogi-cli-dispatch nested '("project" "init"))))
         (let ((id (imoogi-cli-dispatch nested '("add" "task" "하위 폴더에서 추가"))))
           (should (string-match-p id (imoogi-cli-dispatch root '("query" "tasks")))))))))
+
+(ert-deftest imoogi-cli-notes-study-inside-unrelated-git-workspace ()
+  (imoogi-project-notes-test--isolated
+    (make-directory imoogi-project-notes-directory t)
+    (should (zerop (call-process "git" nil nil nil "init" "-q" imoogi-project-notes-directory)))
+    (let* ((study (imoogi-project-notes-setup-study "영어" nil "26.01"))
+           (child (expand-file-name "logs/" study))
+           (sibling (expand-file-name "26.01-영어-별도/" imoogi-project-notes-directory)))
+      (make-directory sibling t)
+      (should (file-equal-p (project-root (project-current nil child)) imoogi-project-notes-directory))
+      (let ((id (imoogi-cli-dispatch study '("add" "task" "학습 기록"))))
+        (should (string-match-p id (imoogi-cli-dispatch child '("query" "tasks"))))
+        (should-error (imoogi-cli-dispatch sibling '("query" "tasks")) :type 'user-error)))))

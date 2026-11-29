@@ -106,27 +106,34 @@
                               '(id state title agent) "\t"))
                  rows "\n"))))
 
-(defun imoogi-cli--workspace-entry (root project)
-  "Find ROOT's notes, preferring its canonical project identity.
-For an ordinary directory use the closest registered parent.  A nested
-project reported by project.el retains its independent identity."
-  (let* ((entries (imoogi-project-notes--all-entries))
-         (by-key (imoogi-project-notes--find-entry-by-key
-                  (imoogi-project-notes--identity-key root) entries))
-         (length-so-far 0)
-         best)
-    (or by-key
-        (progn
-          (dolist (entry entries)
-            (when-let* ((dir (or (alist-get 'effective-source-root entry)
-                                 (alist-get 'source-root entry)))
-                        ((not (file-remote-p dir)))
-                        (source (file-name-as-directory (file-truename dir)))
-                        ((or (equal source root)
-                             (and (not project) (string-prefix-p source root))))
-                        ((> (length source) length-so-far)))
-              (setq best entry length-so-far (length source))))
-          best))))
+(defun imoogi-cli--nearest-entry (directory entries paths)
+  "Find the closest registered parent of canonical DIRECTORY using PATHS."
+  (let ((best-length 0)
+        best)
+    (dolist (entry entries best)
+      (when-let* ((dir (funcall paths entry))
+                  ((not (file-remote-p dir)))
+                  (parent (file-name-as-directory (file-truename dir)))
+                  ((string-prefix-p parent directory))
+                  ((> (length parent) best-length)))
+        (setq best entry best-length (length parent))))))
+
+(defun imoogi-cli--workspace-entry (directory root project)
+  "Resolve DIRECTORY to its registered notes or source workspace.
+A note directory takes precedence over its enclosing Git repository.
+A separate nested source project keeps its own project.el identity."
+  (let ((entries (imoogi-project-notes--all-entries)))
+    (or (imoogi-cli--nearest-entry directory entries (lambda (e) (alist-get 'notes-dir e)))
+        (imoogi-project-notes--find-entry-by-key (imoogi-project-notes--identity-key root) entries)
+        (let ((source (lambda (e) (or (alist-get 'effective-source-root e)
+                                      (alist-get 'source-root e)))))
+          (if project
+              (cl-find-if (lambda (entry)
+                            (when-let* ((dir (funcall source entry))
+                                        ((not (file-remote-p dir))))
+                              (equal root (file-name-as-directory (file-truename dir)))))
+                          entries)
+            (imoogi-cli--nearest-entry directory entries source))))))
 
 (defun imoogi-cli-dispatch (cwd args)
   "Run an imoogi note command with string ARGS in the caller's CWD."
@@ -138,7 +145,7 @@ project reported by project.el retains its independent identity."
     (let* ((imoogi-project-notes-directory (imoogi-project-notes-root))
            (project (project-current nil default-directory))
            (root (if project (project-root project) default-directory))
-           (entry (imoogi-cli--workspace-entry root project)))
+           (entry (imoogi-cli--workspace-entry default-directory root project)))
       (save-window-excursion
         (if (and (equal (car args) "project") (equal (cadr args) "init"))
             (let* ((options (imoogi-cli--options (cddr args) '("--number")))
