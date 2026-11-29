@@ -17,6 +17,7 @@ const usage = `Usage: %s [COMMAND]
 
   project init [--number N] [--provider PROVIDER ...]
   add task TITLE [--agent PROVIDER]
+  add subtask PARENT_ID TITLE [--agent PROVIDER]
   add task-id ID acceptance-test [--title TITLE] [--scenario TEXT] [--agent PROVIDER]
   query tasks [--state STATE] [--id ID] [--agent PROVIDER] [--json]
   doctor [--dry-run]    데이터 버전을 한 단계씩 갱신

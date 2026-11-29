@@ -33,7 +33,7 @@ const receiver = `(let* ((path (pop server-eval-args-left))
           ((equal (car args) "migrate")
            (json-encode (vconcat (imoogi-project-notes-migrate (member "--apply" args)))))
           (t
-           (unless (fboundp 'imoogi-cli-dispatch)
+           (unless (featurep 'imoogi-cli-subtasks)
              (unless (featurep 'imoogi-emacsctl)
                (load (expand-file-name "modules/development/30-emacsctl.el" root) nil t))
              (load (expand-file-name "modules/project/imoogi-cli-notes.el" root) nil t))
@@ -56,6 +56,9 @@ func validate(args []string) error {
 				return nil
 			}
 		case "add":
+			if len(args) >= 4 && args[1] == "subtask" {
+				return nil
+			}
 			if len(args) >= 3 && (args[1] == "task" || args[1] == "task-id") {
 				return nil
 			}

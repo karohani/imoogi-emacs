@@ -32,6 +32,7 @@ func TestAutoStartAndRoundTrip(t *testing.T) {
 	}
 	init := `(setq imoogi-emacs-dir user-emacs-directory imoogi-project-notes-cli-version 1)
 (defun imoogi-project-notes-root () user-emacs-directory)
+(provide 'imoogi-cli-subtasks)
 (defun imoogi-cli-dispatch (cwd args) (concat cwd "\n" (nth 2 args)))`
 	if err := os.WriteFile(filepath.Join(initDir, "init.el"), []byte(init), 0600); err != nil {
 		t.Fatal(err)

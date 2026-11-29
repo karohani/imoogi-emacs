@@ -668,12 +668,13 @@ TODO heading에서 `r`을 누르면 조사·요구사항·설계·문제 분석�
 
 ```sh
 imoogi-emacs project init --provider codex --provider claude-code
-imoogi-emacs add task '로그인 뒤 원래 화면으로 돌아가기'
+TASK_ID=$(imoogi-emacs add task '로그인 뒤 원래 화면으로 돌아가기')
+imoogi-emacs add subtask "$TASK_ID" '세션 만료 조건 확인'
 imoogi-emacs query tasks --state TODO --json
 imoogi-emacs add task-id "$TASK_ID" acceptance-test --scenario '로그인 후 같은 화면이 열린다' --agent codex
 ```
 
-`TASK_ID`에는 작업을 추가할 때 출력된 ID를 넣는다. 사람이 작성할 때는 `--agent`를 생략한다. 에이전트가 생성한 작업과 산출물에는 Org 속성 `IMOOGI_AGENT`로 provider 이름이 기록된다.
+터미널 메뉴에서 **하위 작업 추가**를 선택하면 부모 작업을 목록에서 고를 수 있다. 자식 TODO는 선택한 부모의 마지막 자식으로 들어가고 별도 ID가 생긴다. 사람이 작성할 때는 `--agent`를 생략한다. 에이전트가 생성한 작업과 산출물에는 Org 속성 `IMOOGI_AGENT`로 provider 이름이 기록된다.
 
 업데이트한 PC에서는 `imoogi-emacs doctor --dry-run`으로 필요한 데이터 변경을 확인하고 `imoogi-emacs doctor`로 적용한다. 여러 버전 차이가 나면 한 단계씩 검증하고 기록한다. 실패 원인을 해결한 뒤 같은 명령을 실행하면 마지막으로 검증한 버전부터 이어간다. 검증된 데이터 버전은 Emacs 사용자 디렉터리의 `imoogi/data-version.json`에 저장한다. 첫 단계는 기존 프로젝트·학습 노트를 satelite로 옮긴다.
 

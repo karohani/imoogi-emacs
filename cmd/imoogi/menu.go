@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,7 @@ func runMenu() error {
 	err := prompt(huh.NewSelect[string]().Title("작업 선택").Options(
 		huh.NewOption("프로젝트 초기화", "init"),
 		huh.NewOption("작업 추가", "add"),
+		huh.NewOption("하위 작업 추가", "subtask"),
 		huh.NewOption("작업 조회", "query"),
 		huh.NewOption("스킬 관리", "skill"),
 		huh.NewOption("doctor · 데이터 업그레이드", "doctor"),
@@ -68,9 +70,19 @@ func runMenu() error {
 			return err
 		}
 		return initWithSkills(selected, printNotes)
-	case "add":
+	case "add", "subtask":
+		command := []string{"add", "task"}
+		label := "작업 제목"
+		if action == "subtask" {
+			parent, err := chooseParent()
+			if err != nil {
+				return err
+			}
+			command = []string{"add", "subtask", parent}
+			label = "하위 작업 제목"
+		}
 		var title string
-		if err := prompt(huh.NewInput().Title("작업 제목").Value(&title).Validate(func(s string) error {
+		if err := prompt(huh.NewInput().Title(label).Value(&title).Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return errors.New("제목을 입력하세요")
 			}
@@ -78,7 +90,7 @@ func runMenu() error {
 		})); err != nil {
 			return err
 		}
-		return printNotes("add", "task", title)
+		return printNotes(append(command, title)...)
 	case "query":
 		return printNotes("query", "tasks")
 	case "skill":
@@ -96,6 +108,36 @@ func runMenu() error {
 		}
 	}
 	return nil
+}
+
+func chooseParent() (string, error) {
+	raw, err := notes([]string{"query", "tasks", "--json", "--parent-options"})
+	if err != nil {
+		return "", err
+	}
+	var tasks []struct {
+		Selector string
+		Title    string
+		State    string
+		Level    int
+	}
+	if err := json.Unmarshal([]byte(raw), &tasks); err != nil {
+		return "", err
+	}
+	if len(tasks) == 0 {
+		return "", errors.New("부모로 선택할 작업이 없습니다. 먼저 ‘작업 추가’로 등록하세요")
+	}
+	options := make([]huh.Option[string], 0, len(tasks))
+	for _, task := range tasks {
+		if task.Selector == "" {
+			return "", errors.New("부모 작업을 식별할 수 없습니다")
+		}
+		indent := strings.Repeat("  ", min(max(task.Level-1, 0), 8))
+		options = append(options, huh.NewOption(indent+task.State+" "+task.Title, task.Selector))
+	}
+	var parent string
+	err = prompt(huh.NewSelect[string]().Title("부모 작업 선택").Options(options...).Value(&parent))
+	return parent, err
 }
 
 func printNotes(args ...string) error {
