@@ -3,7 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"charm.land/huh/v2"
@@ -108,21 +111,80 @@ func initWithSkills(selected []string, runNotes func(...string) error) error {
 	if err := runNotes("project", "init"); err != nil {
 		return err
 	}
-	for _, provider := range selected {
-		if err := skillmgr.Run([]string{"install", projectSkill, "--provider", provider, "--scope", "project"}); err != nil {
-			return fmt.Errorf("프로젝트 노트를 연결했습니다. %s 스킬 설치 실패: %w", provider, err)
-		}
+	if err := applySkills("install", projectSkill, "project", selected, nil, os.Stdout); err != nil {
+		return fmt.Errorf("프로젝트 노트를 연결했습니다. 스킬 설치 실패: %w", err)
 	}
 	return nil
 }
 
+// A failed provider must not prevent other independent selections from running.
+func runProviders(selected []string, run func(provider string) error) error {
+	var failures []error
+	for _, provider := range selected {
+		if err := run(provider); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", provider, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func applySkills(action, name, scope string, selected, installed []string, out io.Writer) error {
+	return runProviders(selected, func(provider string) error {
+		if action != "install" && !slices.Contains(installed, provider) {
+			_, err := fmt.Fprintf(out, "[%s] 선택한 범위의 작업 대상에 없어 건너뜁니다.\n", provider)
+			return err
+		}
+		var result strings.Builder
+		if err := skillmgr.RunTo([]string{action, name, "--provider", provider, "--scope", scope}, &result); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(out, "[%s] %s", provider, result.String())
+		return err
+	})
+}
+
+func skillNames(args []string) ([]string, error) {
+	var list strings.Builder
+	if err := skillmgr.RunTo(args, &list); err != nil {
+		return nil, err
+	}
+	var names []string
+	for line := range strings.Lines(list.String()) {
+		if name, _, ok := strings.Cut(line, "\t"); ok {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func installedSkills(selected []string, scope string) (map[string][]string, error) {
+	owners := make(map[string][]string)
+	err := runProviders(selected, func(provider string) error {
+		names, err := skillNames([]string{"list", "--provider", provider, "--scope", scope})
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			owners[name] = append(owners[name], provider)
+		}
+		return nil
+	})
+	return owners, err
+}
+
 func skillMenu() error {
-	var action, provider, scope, name string
+	var action, scope, name string
+	var selected []string
 	err := prompt(
 		huh.NewSelect[string]().Title("스킬 작업").Options(
 			huh.NewOption("설치", "install"), huh.NewOption("상태 확인", "status"), huh.NewOption("삭제", "remove"),
 		).Value(&action),
-		huh.NewSelect[string]().Title("에이전트").Options(providers...).Value(&provider),
+		huh.NewMultiSelect[string]().Title("에이전트").Options(providers...).Value(&selected).Validate(func(providers []string) error {
+			if len(providers) == 0 {
+				return errors.New("에이전트를 하나 이상 고르세요")
+			}
+			return nil
+		}),
 		huh.NewSelect[string]().Title("설치 범위").Options(
 			huh.NewOption("프로젝트 공유", "project"), huh.NewOption("프로젝트 개인용", "project-local"), huh.NewOption("전역", "global"),
 		).Value(&scope),
@@ -130,36 +192,39 @@ func skillMenu() error {
 	if err != nil {
 		return err
 	}
-	flags := []string{"--provider", provider, "--scope", scope}
-	listArgs := []string{"list"}
-	if action != "install" {
-		listArgs = append(listArgs, flags...)
-	}
-	var list strings.Builder
-	if err := skillmgr.RunTo(listArgs, &list); err != nil {
-		return err
-	}
-	var names []string
-	for line := range strings.Lines(list.String()) {
-		if n, _, ok := strings.Cut(line, "\t"); ok {
-			names = append(names, n)
+	var choices []huh.Option[string]
+	var owners map[string][]string
+	var listErr error
+	if action == "install" {
+		names, err := skillNames([]string{"list"})
+		if err != nil {
+			return err
+		}
+		choices = huh.NewOptions(names...)
+	} else {
+		owners, listErr = installedSkills(selected, scope)
+		for _, name := range slices.Sorted(maps.Keys(owners)) {
+			choices = append(choices, huh.NewOption(name+" · "+strings.Join(owners[name], ", "), name))
 		}
 	}
-	if len(names) == 0 {
-		fmt.Println("선택한 범위에 설치된 스킬이 없습니다.")
-		return nil
+	if len(choices) == 0 {
+		if listErr == nil {
+			fmt.Println("선택한 범위에 설치된 스킬이 없습니다.")
+		}
+		return listErr
 	}
-	if err := prompt(huh.NewSelect[string]().Title("스킬 선택").Options(huh.NewOptions(names...)...).Value(&name)); err != nil {
+	if err := prompt(huh.NewSelect[string]().Title("스킬 선택").Options(choices...).Value(&name)); err != nil {
 		return err
 	}
 	if action == "remove" {
 		var remove bool
-		if err := prompt(huh.NewConfirm().Title(name + " 스킬을 삭제할까요?").Affirmative("삭제").Negative("취소").Value(&remove)); err != nil {
+		title := fmt.Sprintf("%s에서 %s 스킬을 삭제할까요?", strings.Join(owners[name], ", "), name)
+		if err := prompt(huh.NewConfirm().Title(title).Affirmative("삭제").Negative("취소").Value(&remove)); err != nil {
 			return err
 		}
 		if !remove {
-			return nil
+			return listErr
 		}
 	}
-	return skillmgr.Run(append([]string{action, name}, flags...))
+	return errors.Join(listErr, applySkills(action, name, scope, selected, owners[name], os.Stdout))
 }

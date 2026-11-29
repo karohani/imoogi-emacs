@@ -210,6 +210,34 @@ func Run(args []string) error { return run(args, os.Stdout) }
 // RunTo dispatches a skill command and writes the result to out.
 func RunTo(args []string, out io.Writer) error { return run(args, out) }
 
+func listSkills(o options, dir string, out io.Writer) error {
+	if o.provider != "" || o.scopeExplicit {
+		return listInstalled(o, out)
+	}
+	names := []string{defaultSkill}
+	entries, err := os.ReadDir(filepath.Join(dir, "catalog"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		if n, ok := strings.CutSuffix(e.Name(), ".json"); ok && validName.MatchString(n) {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		if o.name != "" && n != o.name {
+			continue
+		}
+		b, err := loadBundle(dir, n)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", n, b.Version, b.SHA256, b.Source)
+	}
+	return nil
+}
+
 func run(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		_, err := fmt.Fprintln(out, usage)
@@ -222,6 +250,12 @@ func run(args []string, out io.Writer) error {
 	dir, err := dataDir()
 	if err != nil {
 		return err
+	}
+	if o.action == "list" {
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			// A new installation can list bundled and manually installed skills before any writes.
+			return listSkills(o, dir, out)
+		}
 	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -236,31 +270,7 @@ func run(args []string, out io.Writer) error {
 	}
 	switch o.action {
 	case "list":
-		if o.provider != "" || o.scopeExplicit {
-			return listInstalled(o, out)
-		}
-		names := []string{defaultSkill}
-		entries, err := os.ReadDir(filepath.Join(dir, "catalog"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		for _, e := range entries {
-			if n, ok := strings.CutSuffix(e.Name(), ".json"); ok && validName.MatchString(n) {
-				names = append(names, n)
-			}
-		}
-		slices.Sort(names)
-		for _, n := range names {
-			if o.name != "" && n != o.name {
-				continue
-			}
-			b, err := loadBundle(dir, n)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", n, b.Version, b.SHA256, b.Source)
-		}
-		return nil
+		return listSkills(o, dir, out)
 	case "import":
 		b, err := importBundle(o.name, o.subdir, downloadClient)
 		if err != nil {
