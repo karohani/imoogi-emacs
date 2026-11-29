@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const usage = `imoogi-emacs skill list
+const usage = `imoogi-emacs skill list [NAME] [--provider PROVIDER] [--scope SCOPE]
 imoogi-emacs skill import HTTPS_URL|LOCAL_PATH [--subdir ZIP_FOLDER]
 imoogi-emacs skill install [NAME] --provider PROVIDER [--scope SCOPE] [--allow-hooks]
 imoogi-emacs skill status|used [NAME] --provider PROVIDER [--scope SCOPE]
@@ -27,7 +27,7 @@ Sources: GitHub tree/blob links, raw SKILL.md, ZIP with resources, or local skil
 
 type options struct {
 	action, name, provider, scope, subdir string
-	hooks                                 bool
+	hooks, scopeExplicit                  bool
 }
 
 func parse(args []string) (options, error) {
@@ -58,6 +58,7 @@ func parse(args []string) (options, error) {
 				o.provider = args[i]
 			case "--scope":
 				o.scope = args[i]
+				o.scopeExplicit = true
 			case "--subdir":
 				o.subdir = args[i]
 			default:
@@ -71,7 +72,15 @@ func parse(args []string) (options, error) {
 	}
 	switch o.action {
 	case "list":
-		if o.name != "" || len(seen) > 0 {
+		if o.name != "" && (!validName.MatchString(o.name) || len(o.name) > 64) || seen["--subdir"] {
+			return o, errors.New(usage)
+		}
+		if seen["--provider"] {
+			if _, ok := providers[o.provider]; !ok {
+				return o, errors.New("unknown provider")
+			}
+		}
+		if !slices.Contains([]string{"global", "project", "project-local"}, o.scope) {
 			return o, errors.New(usage)
 		}
 	case "import":
@@ -165,6 +174,8 @@ func loadBundle(dir, name string) (bundle, error) {
 	return b, nil
 }
 
+var errUnmanaged = errors.New("skill is unmanaged")
+
 func readReceipt(dir string) (receipt, error) {
 	var r receipt
 	info, err := os.Lstat(dir)
@@ -176,8 +187,14 @@ func readReceipt(dir string) (receipt, error) {
 	}
 	path := filepath.Join(dir, receiptFile)
 	info, err = os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return r, fmt.Errorf("unmanaged skill directory %s", dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return r, errUnmanaged
+	}
+	if err != nil {
+		return r, err
+	}
+	if !info.Mode().IsRegular() {
+		return r, fmt.Errorf("invalid install receipt in %s", dir)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -215,6 +232,9 @@ func run(args []string, out io.Writer) error {
 	}
 	switch o.action {
 	case "list":
+		if o.provider != "" || o.scopeExplicit {
+			return listInstalled(o, out)
+		}
 		names := []string{defaultSkill}
 		entries, err := os.ReadDir(filepath.Join(dir, "catalog"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -227,6 +247,9 @@ func run(args []string, out io.Writer) error {
 		}
 		slices.Sort(names)
 		for _, n := range names {
+			if o.name != "" && n != o.name {
+				continue
+			}
 			b, err := loadBundle(dir, n)
 			if err != nil {
 				return err
@@ -248,28 +271,32 @@ func run(args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "imported %s %s\n", b.Name, b.SHA256)
 		return err
 	}
-	dest, err := skillPath(o.provider, o.scope, o.name)
+	scope := o.scope
+	dest, err := skillPath(o.provider, scope, o.name)
+	if errors.Is(err, errNoRepo) && !o.scopeExplicit && (o.action == "used" || o.action == "status") {
+		scope = "global"
+		dest, err = skillPath(o.provider, scope, o.name)
+	}
 	if err != nil {
 		return err
 	}
 	r, err := readReceipt(dest)
+	if errors.Is(err, os.ErrNotExist) && scope != "global" && o.action != "remove" {
+		global, e := skillPath(o.provider, "global", o.name)
+		if e != nil {
+			return e
+		}
+		gr, e := readReceipt(global)
+		if !errors.Is(e, os.ErrNotExist) {
+			dest, scope, r, err = global, "global", gr, e
+		}
+	}
+	if errors.Is(err, errUnmanaged) {
+		return unmanaged(o, dir, dest, scope, out)
+	}
 	exists := err == nil
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	if !exists && o.scope != "global" && o.action != "remove" {
-		global, err := skillPath(o.provider, "global", o.name)
-		if err != nil {
-			return err
-		}
-		gr, err := readReceipt(global)
-		if err == nil {
-			r = gr
-			dest = global
-			exists = true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
 	}
 	if exists && (r.Name != o.name || r.Provider != o.provider) {
 		return errors.New("install ownership mismatch")
@@ -288,7 +315,7 @@ func run(args []string, out io.Writer) error {
 		}
 		current = digest(files)
 	}
-	useFile := filepath.Join(dir, "usage", fmt.Sprintf("%x.json", sha256.Sum256([]byte(dest+"\x00"+r.Hash))))
+	useFile := usageFile(dir, dest, r.Hash)
 	switch o.action {
 	case "install":
 		b, err := loadBundle(dir, o.name)
@@ -339,7 +366,7 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 	case "status":
-		result := map[string]any{"name": o.name, "provider": o.provider, "requested_scope": o.scope, "installed": exists, "path": dest, "usage": "unobserved"}
+		result := map[string]any{"name": o.name, "provider": o.provider, "requested_scope": o.scope, "installed": exists, "managed": exists, "path": dest, "usage": "unobserved"}
 		if exists {
 			result["installation"] = r
 			result["modified"] = current != r.Hash
@@ -347,15 +374,7 @@ func run(args []string, out io.Writer) error {
 			if o.provider == "hermes" && r.Scope != "global" {
 				result["discovery"] = "requires project trust in Hermes"
 			}
-			data, err := os.ReadFile(useFile)
-			if err == nil {
-				var when time.Time
-				if err = json.Unmarshal(data, &when); err != nil {
-					return err
-				}
-				result["last_reported_use"] = when
-				result["usage"] = "reported by skill used"
-			} else if !errors.Is(err, os.ErrNotExist) {
+			if err = reportedUse(useFile, result); err != nil {
 				return err
 			}
 			if o.provider == "hermes" {
@@ -425,4 +444,22 @@ func install(dest string, files map[string]asset, r receipt) error {
 		return err
 	}
 	return os.Rename(stage, dest)
+}
+
+func usageFile(dir, dest, hash string) string {
+	return filepath.Join(dir, "usage", fmt.Sprintf("%x.json", sha256.Sum256([]byte(dest+"\x00"+hash))))
+}
+func reportedUse(useFile string, result map[string]any) error {
+	data, err := os.ReadFile(useFile)
+	if err == nil {
+		var when time.Time
+		if err = json.Unmarshal(data, &when); err != nil {
+			return err
+		}
+		result["last_reported_use"] = when
+		result["usage"] = "reported by skill used"
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

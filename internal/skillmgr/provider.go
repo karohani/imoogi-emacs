@@ -59,6 +59,8 @@ func adapt(b bundle, p string, allowHooks bool) (map[string]asset, error) {
 	return files, nil
 }
 
+var errNoRepo = errors.New("project scope requires a Git workspace")
+
 func repoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -72,7 +74,7 @@ func repoRoot() (string, error) {
 		}
 		up := filepath.Dir(dir)
 		if up == dir {
-			return "", errors.New("project scope requires a Git workspace")
+			return "", errNoRepo
 		}
 		dir = up
 	}
