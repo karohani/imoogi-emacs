@@ -14,14 +14,57 @@
 (require 'seq)
 (require 'subr-x)
 
+(defconst imoogi-project-notes-cli-version 1
+  "Protocol revision accepted by the unified CLI transport.")
+
 (defgroup imoogi-project-notes nil
   "Project-scoped note files outside source trees."
   :group 'imoogi)
 
-(defcustom imoogi-project-notes-directory (expand-file-name "~/project-notes/")
+(defun imoogi-project-notes--configured-root ()
+  "Return the optional notes root in the shared configuration."
+  (let* ((base (or (getenv "XDG_CONFIG_HOME") "~/.config"))
+         (file (expand-file-name "imoogi/config.json" base)))
+    (when (file-exists-p file)
+      (let* ((json-object-type 'alist)
+             (json-key-type 'symbol)
+             (data (json-read-file file))
+             (root (alist-get 'notes_root data)))
+        (unless (equal (alist-get 'schema_version data) 1)
+          (user-error "Unsupported config version in %s" file))
+        (when root
+          (unless (and (stringp root) (file-name-absolute-p root)
+                       (not (file-remote-p root)))
+            (user-error "notes_root must be an absolute local path in %s" file))
+          (file-name-as-directory (expand-file-name root)))))))
+
+(defvar imoogi-project-notes-directory)
+;; Hot reload of the previous implicit default in an existing server.
+;; A customization saved with Customize remains authoritative.
+(when (and (boundp 'imoogi-project-notes-directory)
+           (equal imoogi-project-notes-directory (expand-file-name "~/project-notes/"))
+           (when-let* ((standard (car (get 'imoogi-project-notes-directory 'standard-value))))
+             (equal (eval standard t) imoogi-project-notes-directory))
+           (not (get 'imoogi-project-notes-directory 'saved-value))
+           (not (get 'imoogi-project-notes-directory 'customized-value)))
+  (setq imoogi-project-notes-directory
+        (or (imoogi-project-notes--configured-root)
+            (expand-file-name "~/satelite/010. projects/"))))
+
+(defcustom imoogi-project-notes-directory
+  (or (imoogi-project-notes--configured-root)
+      (expand-file-name "~/satelite/010. projects/"))
   "Base directory for project-scoped notes."
   :type 'directory
   :group 'imoogi-project-notes)
+
+(defun imoogi-project-notes-root ()
+  "Return the notes root, reporting a conflicting explicit configuration."
+  (let ((configured (imoogi-project-notes--configured-root))
+        (root (file-name-as-directory (expand-file-name imoogi-project-notes-directory))))
+    (when (and configured (not (equal root configured)))
+      (user-error "Conflicting notes roots: Emacs %s, config.json %s" root configured))
+    root))
 
 (defcustom imoogi-project-notes-todo-storage 'project
   "Where new projects store their TODO source.
@@ -692,6 +735,17 @@ When NOERROR is non-nil, return nil and warn instead of signaling."
                          directory imoogi-project-notes--metadata-file-name)))
         (imoogi-project-notes--metadata-file root)))))
 
+(defun imoogi-project-notes--registered-central-target-p (root metadata target)
+  "Allow an external task file only when the local registry confirms TARGET."
+  (and (equal "central" (alist-get 'todo_storage metadata))
+       (cl-some (lambda (entry)
+                  (and (equal "central" (alist-get 'todo-storage entry))
+                       (equal (alist-get 'key metadata) (alist-get 'key entry))
+                       (file-equal-p root (alist-get 'notes-dir entry))
+                       (equal (expand-file-name target)
+                              (expand-file-name (alist-get 'tasks-file entry)))))
+                (imoogi-project-notes--read-registry))))
+
 (defun imoogi-project-notes--metadata-entry (file metadata)
   "Build a registry-compatible entry from METADATA stored in FILE."
   (let* ((root (file-name-directory file))
@@ -708,7 +762,10 @@ When NOERROR is non-nil, return nil and warn instead of signaling."
             (let* ((relative (imoogi-project-notes--alist-string key metadata))
                    (target (expand-file-name relative root)))
               (when (or (file-name-absolute-p relative)
-                        (not (file-in-directory-p target root)))
+                        (not (or (file-in-directory-p target root)
+                                 (and (eq key 'tasks)
+                                      (imoogi-project-notes--registered-central-target-p
+                                       root metadata target)))))
                 (user-error "메타데이터의 %s 경로가 노트 폴더 밖을 가리킵니다: %s"
                             key relative))
               target)))
@@ -1837,11 +1894,9 @@ This startup path intentionally avoids writing string-backed agenda storage."
             (name . ,(or name
                          (file-name-nondirectory
                           (directory-file-name source-root))))
-            (note-id . nil)
-            (number-id . nil)
-            (number-level . nil)
-            (source-root-kind . nil)
-            (workspace-role . nil)
+            ;; Derived fields are updated in place. Allocate fresh cells for
+            ;; each entry so projects created in one session keep distinct IDs.
+            ,@(mapcar #'list '(note-id number-id number-level source-root-kind workspace-role))
             ,@(when study-id `((study-id . ,study-id)))
             (source-root . ,(imoogi-project-notes--directory-file-name source-root))
             (notes-dir . ,(imoogi-project-notes--directory-file-name notes-dir))
@@ -2100,6 +2155,7 @@ files are never overwritten."
                                   '("development" "study") nil t nil nil
                                   "development")))))
      (list root directory numbering preset-kind)))
+  (imoogi-project-notes-root)
   (let* ((root (imoogi-project-notes--validate-source-root
                 (or root (imoogi-project-notes--project-root))))
          (key (imoogi-project-notes--identity-key root))
@@ -2167,7 +2223,7 @@ files are never overwritten."
         (setcar (nthcdr offset object) value)
       (aset object offset value))))
 
-(defun imoogi-project-notes--replace-treemacs-root (old-root new-root)
+(defun imoogi-project-notes--replace-treemacs-root (old-root new-root &optional migrating)
   "Replace OLD-ROOT with NEW-ROOT in existing Treemacs workspaces.
 Never remove a workspace or a project: every project whose path is OLD-ROOT
 keeps its object, label and position, and only its path changes.  Return a
@@ -2186,14 +2242,17 @@ or failed with \"arrayp, nil\" (a window showing another workspace)."
                        (directory-file-name (expand-file-name new-root))))
            (changed nil)
            (failures nil))
-      (dolist (workspace (treemacs-workspaces))
+      (dolist (workspace (append (treemacs-workspaces)
+                                 (and migrating (fboundp 'treemacs-disabled-workspaces)
+                                      (treemacs-disabled-workspaces))))
         (dolist (project (treemacs-workspace->projects workspace))
-            (when (equal old-path
-                         (directory-file-name
-                          (expand-file-name (treemacs-project->path project))))
-            (imoogi-project-notes--set-treemacs-struct-slot
-             'treemacs-project 'path project new-path)
-            (cl-pushnew workspace changed :test #'eq))))
+          (let ((path (directory-file-name (expand-file-name (treemacs-project->path project)))))
+            (when (or (equal old-path path)
+                      (and migrating
+                           (equal new-path (imoogi-project-notes--migration-path path old-path new-path))))
+              (imoogi-project-notes--set-treemacs-struct-slot
+               'treemacs-project 'path project new-path)
+              (cl-pushnew workspace changed :test #'eq)))))
       (when changed
         ;; Open Treemacs windows still index projects by the old path, so a
         ;; window showing a changed workspace is rebuilt from the workspace.
@@ -2730,6 +2789,7 @@ optional programmatic overrides.  Existing files are never overwritten."
                         (format "%s-%s/" id (imoogi-project-notes--slug name))
                         mounted-root))))
      (list name directory id (format-time-string "%Y-%m-%d"))))
+  (imoogi-project-notes-root)
   (when (string-empty-p (string-trim study-name))
     (user-error "학습 이름을 입력하세요"))
   (let* ((study-id (or study-id (imoogi-project-notes--next-study-id)))
@@ -3764,25 +3824,30 @@ no enabled mounted root is currently attached."
         (push (cons (alist-get 'file record) pos) occurrences)))
     (nreverse occurrences)))
 
+(defun imoogi-project-notes--retarget-buffer-file (target)
+  "Retarget the current buffer after its entire directory was moved to TARGET's parent."
+  (setq default-directory (file-name-directory target)
+        buffer-file-name target
+        buffer-file-truename (abbreviate-file-name (file-truename target))
+        buffer-file-number (file-attribute-file-identifier (file-attributes target)))
+  (when buffer-auto-save-file-name
+    (setq buffer-auto-save-file-name (make-auto-save-file-name)))
+  (set-visited-file-modtime)
+  (unless (equal (buffer-name) (file-name-nondirectory target))
+    (rename-buffer (file-name-nondirectory target) t)))
+
 (defun imoogi-project-notes--retarget-buffers
     (buffers old-directory new-directory entry)
   "Retarget BUFFERS from OLD-DIRECTORY to NEW-DIRECTORY and attach ENTRY."
   (let ((old-directory (file-name-as-directory (expand-file-name old-directory))))
     (dolist (buffer buffers)
       (when-let* ((file (buffer-file-name buffer)))
-        (let ((target (expand-file-name
-                       (file-relative-name file old-directory)
-                       new-directory)))
-          (with-current-buffer buffer
-            (setq default-directory (file-name-directory target))
-            ;; SOURCE no longer exists after the CLI succeeds, so update the
-            ;; visited identity directly instead of asking Emacs to inspect
-            ;; or rename the old path again.
-            (setq buffer-file-name target)
-            (set-visited-file-modtime)
-            (rename-buffer (file-name-nondirectory target) t)
-            (imoogi-project-notes--set-buffer-context entry)
-            (imoogi-project-notes--apply-buffer-status entry)))))))
+        (with-current-buffer buffer
+          ;; SOURCE no longer exists after the move CLI succeeds.
+          (imoogi-project-notes--retarget-buffer-file
+           (expand-file-name (file-relative-name file old-directory) new-directory))
+          (imoogi-project-notes--set-buffer-context entry)
+          (imoogi-project-notes--apply-buffer-status entry))))))
 
 (defun imoogi-project-notes--remove-local-entry (entry)
   "Remove local registry ENTRY after it has moved to a mounted root."
@@ -4046,14 +4111,15 @@ Agenda paths are changed and the original directory is removed."
     (princ "imoogi에서 프로젝트를 선택할 때 보이는 경로는 소스 작업 폴더입니다.\n")
     (princ "예: ~/workspace/imoogi-emacs/\n\n")
     (princ "Org 문서는 소스나 Git worktree 안에 만들지 않습니다. 기본 문서 위치는\n")
-    (princ "별도의 번호-프로젝트명 ~/project-notes/ 폴더입니다.\n")
-    (princ "예: ~/project-notes/260925.01-imoogi-emacs/project.org\n\n")
+    (princ (format "%s 아래의 번호-프로젝트명 폴더입니다.\n"
+                   (abbreviate-file-name (imoogi-project-notes-root))))
+    (princ "예: 260925.01-imoogi-emacs/project.org\n\n")
     (princ "번호는 월간 2601.1, 연간 26.01, 일간 260925.01처럼 직접 입력합니다.\n")
     (princ "C-c h p m s  현재 소스 작업 폴더에 문서 폴더를 연결·생성\n")
     (princ "C-u C-c h p m s  문서가 저장될 폴더를 직접 지정\n")
     (princ "C-c h p m S  소스 폴더 없이 학습 노트와 작업공간 생성\n")
     (princ "C-c h p m l  등록된 프로젝트 또는 학습 노트를 선택·이동\n\n")
-    (princ "학습 노트는 ~/project-notes/YY.NN-학습명/ 아래에 생성되며\n")
+    (princ "학습 노트는 같은 위치의 YY.NN-학습명/ 아래에 생성되며\n")
     (princ "노트 폴더 자체가 Perspective와 Treemacs의 작업공간이 됩니다.\n\n")
     (princ "같은 Git 저장소의 worktree는 한 문서 폴더를 공유하지만 journal의\n")
     (princ "재개 지점은 실제 작업 폴더별로 나뉩니다. 기존 문서는 덮어쓰지 않습니다.\n")))
@@ -6459,10 +6525,11 @@ Signal a user error naming CONTEXT when PROJECT-ID is ambiguous."
                          (alist-get 'operation operation))))))))
 
 ;;;###autoload
-(defun imoogi-project-notes-create-artifact (kind title &optional entry)
+(defun imoogi-project-notes-create-artifact (kind title &optional entry agent)
   "Create a KIND artifact named TITLE and link it to the current TODO.
 The command assigns stable Org IDs to both sides, saves the task link, and
-opens the new file below the project's artifacts directory."
+opens the new file below the project's artifacts directory.  Optional AGENT
+names the provider that authored the artifact."
   (interactive
    (progn
      (unless (derived-mode-p 'org-mode)
@@ -6476,6 +6543,8 @@ opens the new file below the project's artifacts directory."
   (unless (derived-mode-p 'org-mode)
     (user-error "Org TODO heading에서 실행하세요"))
   (org-back-to-heading t)
+  (when (and agent (not (string-match-p "\\`[a-z0-9-]+\\'" agent)))
+    (user-error "잘못된 에이전트 이름: %s" agent))
   (let ((entry (imoogi-project-notes--task-entry entry)))
       (imoogi-project-notes--ensure-entry-mutable entry "산출물 생성")
       (let* ((spec (imoogi-project-notes--artifact-spec kind entry))
@@ -6499,6 +6568,7 @@ opens the new file below the project's artifacts directory."
                "artifact"
                `(("ARTIFACT_TITLE" . ,title)
                  ("ARTIFACT_TYPE" . ,(nth 1 spec))
+                 ("AUTHOR_PROPERTY" . ,(if agent (format ":IMOOGI_AGENT: %s\n" agent) ""))
                  ("ARTIFACT_ID" . ,artifact-id)
                  ("TASK_ID" . ,task-id)
                  ("TASK_TITLE" . ,task-title)
@@ -6581,6 +6651,10 @@ opens the new file below the project's artifacts directory."
 (add-hook 'window-setup-hook #'imoogi-project-notes--rebuild-context-directories)
 (with-eval-after-load 'perspective
   (add-hook 'persp-switch-hook #'imoogi-project-notes--refresh-context-directories))
+
+(load (expand-file-name "lib/project-notes-migration.el"
+                        (file-name-directory (or load-file-name buffer-file-name)))
+      nil t)
 
 (provide 'imoogi-project-notes)
 ;;; 26-project-notes.el ends here
