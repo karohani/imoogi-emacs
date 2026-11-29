@@ -18,10 +18,50 @@
   "Project-scoped note files outside source trees."
   :group 'imoogi)
 
-(defcustom imoogi-project-notes-directory (expand-file-name "~/project-notes/")
+(defun imoogi-project-notes--configured-root ()
+  "Return the optional notes root in the shared configuration."
+  (let* ((base (or (getenv "XDG_CONFIG_HOME") "~/.config"))
+         (file (expand-file-name "imoogi/config.json" base)))
+    (when (file-exists-p file)
+      (let* ((json-object-type 'alist)
+             (json-key-type 'symbol)
+             (data (json-read-file file))
+             (root (alist-get 'notes_root data)))
+        (unless (equal (alist-get 'schema_version data) 1)
+          (user-error "Unsupported config version in %s" file))
+        (when root
+          (unless (and (stringp root) (file-name-absolute-p root)
+                       (not (file-remote-p root)))
+            (user-error "notes_root must be an absolute local path in %s" file))
+          (file-name-as-directory (expand-file-name root)))))))
+
+(defvar imoogi-project-notes-directory)
+;; Hot reload of the previous implicit default in an existing server.
+;; A customization saved with Customize remains authoritative.
+(when (and (boundp 'imoogi-project-notes-directory)
+           (equal imoogi-project-notes-directory (expand-file-name "~/project-notes/"))
+           (when-let* ((standard (car (get 'imoogi-project-notes-directory 'standard-value))))
+             (equal (eval standard t) imoogi-project-notes-directory))
+           (not (get 'imoogi-project-notes-directory 'saved-value))
+           (not (get 'imoogi-project-notes-directory 'customized-value)))
+  (setq imoogi-project-notes-directory
+        (or (imoogi-project-notes--configured-root)
+            (expand-file-name "~/satelite/010. projects/"))))
+
+(defcustom imoogi-project-notes-directory
+  (or (imoogi-project-notes--configured-root)
+      (expand-file-name "~/satelite/010. projects/"))
   "Base directory for project-scoped notes."
   :type 'directory
   :group 'imoogi-project-notes)
+
+(defun imoogi-project-notes-root ()
+  "Return the notes root, reporting a conflicting explicit configuration."
+  (let ((configured (imoogi-project-notes--configured-root))
+        (root (file-name-as-directory (expand-file-name imoogi-project-notes-directory))))
+    (when (and configured (not (equal root configured)))
+      (user-error "Conflicting notes roots: Emacs %s, config.json %s" root configured))
+    root))
 
 (defcustom imoogi-project-notes-todo-storage 'project
   "Where new projects store their TODO source.
@@ -2098,6 +2138,7 @@ files are never overwritten."
                                   '("development" "study") nil t nil nil
                                   "development")))))
      (list root directory numbering preset-kind)))
+  (imoogi-project-notes-root)
   (let* ((root (imoogi-project-notes--validate-source-root
                 (or root (imoogi-project-notes--project-root))))
          (key (imoogi-project-notes--identity-key root))
@@ -2728,6 +2769,7 @@ optional programmatic overrides.  Existing files are never overwritten."
                         (format "%s-%s/" id (imoogi-project-notes--slug name))
                         mounted-root))))
      (list name directory id (format-time-string "%Y-%m-%d"))))
+  (imoogi-project-notes-root)
   (when (string-empty-p (string-trim study-name))
     (user-error "학습 이름을 입력하세요"))
   (let* ((study-id (or study-id (imoogi-project-notes--next-study-id)))
@@ -6583,6 +6625,10 @@ names the provider that authored the artifact."
 (add-hook 'window-setup-hook #'imoogi-project-notes--rebuild-context-directories)
 (with-eval-after-load 'perspective
   (add-hook 'persp-switch-hook #'imoogi-project-notes--refresh-context-directories))
+
+(load (expand-file-name "lib/project-notes-migration.el"
+                        (file-name-directory (or load-file-name buffer-file-name)))
+      nil t)
 
 (provide 'imoogi-project-notes)
 ;;; 26-project-notes.el ends here
