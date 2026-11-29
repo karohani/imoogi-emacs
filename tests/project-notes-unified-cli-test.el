@@ -72,3 +72,16 @@
       (let ((id (imoogi-cli-dispatch study '("add" "task" "학습 기록"))))
         (should (string-match-p id (imoogi-cli-dispatch child '("query" "tasks"))))
         (should-error (imoogi-cli-dispatch sibling '("query" "tasks")) :type 'user-error)))))
+
+(ert-deftest imoogi-cli-notes-resolve-unicode-directory-alias ()
+  (imoogi-project-notes-test--isolated
+    (require 'ucs-normalize)
+    (let* ((registered (expand-file-name "한글/" root))
+           (cwd (ucs-normalize-NFD-string registered))
+           (entry (list (cons 'notes-dir registered)))
+           (paths (lambda (record) (alist-get 'notes-dir record))))
+      (make-directory (expand-file-name "logs" registered) t)
+      (skip-unless (file-equal-p cwd registered))
+      (should-not (equal cwd registered))
+      (dolist (path (list cwd (expand-file-name "logs/" cwd)))
+        (should (eq entry (imoogi-cli--nearest-entry path (list entry) paths)))))))

@@ -108,15 +108,20 @@
 
 (defun imoogi-cli--nearest-entry (directory entries paths)
   "Find the closest registered parent of canonical DIRECTORY using PATHS."
-  (let ((best-length 0)
-        best)
-    (dolist (entry entries best)
-      (when-let* ((dir (funcall paths entry))
-                  ((not (file-remote-p dir)))
-                  (parent (file-name-as-directory (file-truename dir)))
-                  ((string-prefix-p parent directory))
-                  ((> (length parent) best-length)))
-        (setq best entry best-length (length parent))))))
+  ;; On macOS even file-in-directory-p can compare differently normalized
+  ;; names as text. Walk upward and compare actual directory identities.
+  (let ((ancestor (directory-file-name (file-truename directory)))
+        (candidates
+         (cl-loop for entry in entries
+                  for dir = (funcall paths entry)
+                  when (and dir (not (file-remote-p dir)) (file-directory-p dir))
+                  collect (cons dir entry)))
+        match)
+    (while (and ancestor candidates (not match))
+      (setq match (cl-assoc ancestor candidates :test #'file-equal-p))
+      (let ((next (directory-file-name (file-name-directory ancestor))))
+        (setq ancestor (unless (equal ancestor next) next))))
+    (cdr match)))
 
 (defun imoogi-cli--workspace-entry (directory root project)
   "Resolve DIRECTORY to its registered notes or source workspace.
@@ -131,7 +136,7 @@ A separate nested source project keeps its own project.el identity."
               (cl-find-if (lambda (entry)
                             (when-let* ((dir (funcall source entry))
                                         ((not (file-remote-p dir))))
-                              (equal root (file-name-as-directory (file-truename dir)))))
+                              (file-equal-p root dir)))
                           entries)
             (imoogi-cli--nearest-entry directory entries source))))))
 
